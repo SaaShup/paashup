@@ -19,6 +19,7 @@ export const PREFERRED_COLUMNS: Record<string, string[]> = {
   plugin_docker_image: ['version', 'size', 'used_by'],
   plugin_docker_volume: ['driver', 'max_size', 'used_by'],
   plugin_docker_network: ['driver', 'subnet', 'used_by'],
+  plugin_docker_container: ['state', 'health_status', 'status', 'operation'],
 };
 
 // Columns a list leaves out: an init script is listed by name, description and date only.

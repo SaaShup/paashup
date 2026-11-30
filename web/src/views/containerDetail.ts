@@ -178,6 +178,7 @@ export const VOLUME_LIMIT_PRESETS: Record<string, LimitPreset[]> = {
 export const CONTAINER_SCALARS: { key: string; label: string }[] = [
   { key: 'state', label: 'State' },
   { key: 'status', label: 'Status' },
+  { key: 'health_status', label: 'Health' },
   { key: 'operation', label: 'Operation' },
   { key: 'restart_policy', label: 'Restart policy' },
   { key: 'hostname', label: 'Hostname' },
@@ -187,6 +188,7 @@ export const CONTAINER_SCALARS: { key: string; label: string }[] = [
   { key: 'cap_add', label: 'cap_add' },
   { key: 'cap_drop', label: 'cap_drop' },
   { key: 'log_driver', label: 'Log driver' },
+  { key: 'healthcheck', label: 'Healthcheck' },
   { key: 'pid_mode', label: 'PID mode' },
   { key: 'secOpt', label: 'secOpt' },
   { key: 'extra_hosts', label: 'Extra hosts' },

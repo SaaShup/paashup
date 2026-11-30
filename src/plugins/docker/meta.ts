@@ -99,6 +99,10 @@ const CONTAINER_OPERATION = {
     none: 'None',
   },
 } as const;
+const HEALTH_STATUS = {
+  enum: ['none', 'starting', 'healthy', 'unhealthy'],
+  enumLabels: { none: 'None', starting: 'Starting', healthy: 'Healthy', unhealthy: 'Unhealthy' },
+} as const;
 const RESTART_POLICY = {
   enum: ['no', 'on-failure', 'always', 'unless-stopped'],
   enumLabels: {
@@ -587,6 +591,18 @@ const containerMeta: TableMeta = {
       formReadOnly: true,
     },
     {
+      name: 'health_status',
+      column: 'health_status',
+      tsKind: 'string',
+      nullable: false,
+      writable: true,
+      required: false,
+      ...HEALTH_STATUS,
+      plainValue: true, // the Docker agent reports health_status as a bare string
+      formDefault: 'none',
+      formReadOnly: true,
+    },
+    {
       name: 'ContainerID',
       column: 'container_id',
       tsKind: 'string',
@@ -668,6 +684,14 @@ const containerMeta: TableMeta = {
       writable: true,
       required: false,
       maxLength: 32,
+    },
+    {
+      name: 'healthcheck',
+      column: 'healthcheck',
+      tsKind: 'json',
+      nullable: true,
+      writable: true,
+      required: false,
     },
     {
       name: 'secOpt',
@@ -816,6 +840,7 @@ export const BRIEF_FIELDS: Record<string, string[]> = {
     'ContainerID',
     'state',
     'status',
+    'health_status',
     'restart_policy',
     'operation',
     'hostname',
@@ -824,6 +849,7 @@ export const BRIEF_FIELDS: Record<string, string[]> = {
     'cap_add',
     'cap_drop',
     'log_driver',
+    'healthcheck',
     'secOpt',
     'pid_mode',
     'extra_hosts',

@@ -172,6 +172,7 @@ const PILLS: Record<string, Record<string, Record<string, Omit<Pill, 'label'>>>>
       dead: DANGER,
       none: MUTED,
     },
+    health_status: { healthy: OK, unhealthy: DANGER, starting: BUSY, none: MUTED },
   },
   plugin_docker_host: {
     state: { running: OK, refreshing: BUSY, created: INFO, error: DANGER, deleted: MUTED },

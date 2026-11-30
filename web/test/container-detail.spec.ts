@@ -27,6 +27,8 @@ const fixture = {
   display: 'web-demo',
   state: 'running',
   status: 'Up 3 hours',
+  health_status: 'unhealthy',
+  healthcheck: { test: ['CMD-SHELL', 'curl -f http://localhost/'], interval: 10, timeout: 5, retries: 2, start_period: 0 },
   operation: 'none',
   restart_policy: { value: 'always', label: 'always' }, // choice object, not plain
   hostname: 'web',
@@ -204,6 +206,16 @@ describe('ContainerDetailView', () => {
     expect(w.find('.pill.tone-ok').text()).toBe('Running');
     expect(t).toContain('always'); // restart_policy → label, not the {value,label} object
     expect(t).toContain('abc123'); // ContainerID
+  });
+
+  it('renders health_status as its own pill, distinct from state', async () => {
+    const w = mountDetail();
+    await flushPromises();
+    const t = w.text();
+    expect(t).toContain('Running'); 
+    expect(t).toContain('Unhealthy'); 
+    expect(w.find('.pill.tone-ok').text()).toBe('Running');
+    expect(w.find('.pill.tone-danger').text()).toBe('Unhealthy');
   });
 
   it('renders FK references as readable names, not ids', async () => {

@@ -568,3 +568,21 @@ export const NETWORK_SUBNET_MIGRATION: PluginMigration = {
   sqlite: networkSubnetSqlite,
   mariadb: networkSubnetMariadb,
 };
+
+// Container healthcheck: `healthcheck` is the configured test ({test, interval, timeout,
+// retries, start_period}, seconds
+const containerHealthcheckSqlite = `
+ALTER TABLE plugin_docker_container ADD COLUMN healthcheck TEXT;
+ALTER TABLE plugin_docker_container ADD COLUMN health_status TEXT NOT NULL DEFAULT 'none'
+`;
+const containerHealthcheckMariadb = `
+ALTER TABLE plugin_docker_container
+  ADD COLUMN healthcheck JSON,
+  ADD COLUMN health_status VARCHAR(32) NOT NULL DEFAULT 'none'
+`;
+
+export const CONTAINER_HEALTHCHECK_MIGRATION: PluginMigration = {
+  version: '0010_container_healthcheck',
+  sqlite: containerHealthcheckSqlite,
+  mariadb: containerHealthcheckMariadb,
+};

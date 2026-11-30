@@ -87,6 +87,7 @@ test('plugin loads and registers its migration once', async () => {
       'plugin:docker:0007_volume_max_size_default',
       'plugin:docker:0008_volume_state',
       'plugin:docker:0009_network_subnet',
+      'plugin:docker:0010_container_healthcheck',
     ],
   );
 });
@@ -164,6 +165,13 @@ test('container POST accepts inline nested children and echoes them', async () =
     sysctls: [{ key: 'net.core.somaxconn', value: '1024' }],
     cap_add: ['NET_ADMIN'],
     cmd: ['nginx', '-g', 'daemon off;'],
+    healthcheck: {
+      test: ['CMD-SHELL', 'curl -f http://localhost/'],
+      interval: 10,
+      timeout: 5,
+      retries: 2,
+      start_period: 0,
+    },
   };
   const res = await api('POST', '/api/plugins/docker/containers/', body);
   assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -177,10 +185,18 @@ test('container POST accepts inline nested children and echoes them', async () =
   assert.equal(res.body.network_settings[0].network.name, 'frontend');
   assert.deepEqual(res.body.cap_add, ['NET_ADMIN']);
   assert.deepEqual(res.body.cmd, ['nginx', '-g', 'daemon off;']);
+  assert.deepEqual(res.body.healthcheck, {
+    test: ['CMD-SHELL', 'curl -f http://localhost/'],
+    interval: 10,
+    timeout: 5,
+    retries: 2,
+    start_period: 0,
+  });
   // agent-consumed choices are bare strings, not {value,label}
   assert.equal(res.body.operation, 'none'); // new containers default to "none"
   assert.equal(res.body.state, 'none');
   assert.equal(res.body.restart_policy, 'no');
+  assert.equal(res.body.health_status, 'none'); // not yet reported by the agent
   // FK briefs use the source field sets
   assert.equal(res.body.host.endpoint, globalThis.__AGENT__);
   assert.equal(res.body.image.version, 'latest');
@@ -190,6 +206,24 @@ test('container POST accepts inline nested children and echoes them', async () =
   assert.equal(got.body.ports.length, 1);
   assert.equal(got.body.sysctls[0].key, 'net.core.somaxconn');
   assert.equal(got.body.devices[0].host_path, '/dev/a');
+  assert.deepEqual(got.body.healthcheck, res.body.healthcheck);
+});
+
+test('health_status is reported by the agent independently of state/operation', async () => {
+  const patched = await api('PATCH', `/api/plugins/docker/containers/${ids.container}/`, {
+    health_status: 'unhealthy',
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  assert.equal(patched.body.health_status, 'unhealthy');
+  assert.equal(patched.body.state, 'none'); // untouched by the health_status-only patch
+
+  const invalid = await api('PATCH', `/api/plugins/docker/containers/${ids.container}/`, {
+    health_status: 'bogus',
+  });
+  assert.equal(invalid.status, 400, JSON.stringify(invalid.body));
+
+  // reset for the following tests
+  await api('PATCH', `/api/plugins/docker/containers/${ids.container}/`, { health_status: 'none' });
 });
 
 test('container PATCH replaces only the provided child arrays', async () => {

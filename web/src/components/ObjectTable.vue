@@ -14,7 +14,10 @@ const props = defineProps<{
   /** Table of the rows: gives memory, disk… their unit. */
   table?: string;
   editable?: boolean;
-  extraAction?: string;
+  /** Per-row buttons shown ahead of Edit/Delete (e.g. "Backup"/"Restore" on a volume).
+   *  A button with no `to`, or whose `to(row)` returns null, emits `action` instead of
+   *  navigating — the parent tells its buttons apart by `label`. */
+  extraActions?: { label: string; to?: (row: Obj) => Route | null }[];
   /** Columns to show right after id/name, ahead of the others (the table shows at most 8). */
   preferred?: string[];
   /** Columns never shown in this table (large text, derived data…). */
@@ -29,8 +32,6 @@ const props = defineProps<{
   filterOptions?: FilterOptions;
   /** Render the name (`display`) cell as a real link to this route (e.g. host → detail). */
   linkTo?: (row: Obj) => Route | null;
-  /** Route of the extra-action link; when it returns null the button emits `action` instead. */
-  actionTo?: (row: Obj) => Route | null;
   /** Route for the "Used by" count (an image's/volume's dependent containers), filtered to
    *  just those. Null (or no prop) renders the count as plain text. */
   usedByTo?: (row: Obj) => Route | null;
@@ -41,7 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'delete', id: number): void;
   (e: 'edit', row: Obj): void;
-  (e: 'action', row: Obj): void;
+  (e: 'action', payload: { row: Obj; label: string }): void;
   (e: 'toggle', payload: { id: number; checked: boolean }): void;
   (e: 'toggle-all', checked: boolean): void;
   (e: 'filter', payload: { field: string; value: string }): void;
@@ -266,12 +267,12 @@ function cell(value: unknown): string {
           <template v-else>{{ show(row, c) }}</template>
         </td>
         <td class="ops">
-          <template v-if="extraAction">
-            <RouteLink v-if="actionTo?.(row)" class="extra" :to="actionTo(row)!">
-              {{ extraAction }}
+          <template v-for="a in extraActions" :key="a.label">
+            <RouteLink v-if="a.to?.(row)" class="extra" :to="a.to(row)!">
+              {{ a.label }}
             </RouteLink>
-            <button v-else class="extra" @click="emit('action', row)">
-              {{ extraAction }}
+            <button v-else class="extra" @click="emit('action', { row, label: a.label })">
+              {{ a.label }}
             </button>
           </template>
           <button v-if="canEdit" class="edit" title="Edit" @click="emit('edit', row)">✎</button>

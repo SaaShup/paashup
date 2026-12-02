@@ -8,7 +8,7 @@ import { getTable } from '../../model/registry.js';
 import { Serializer } from '../../api/serializer.js';
 import { broadcast } from '../../realtime.js';
 import { META, T } from './meta.js';
-import { serializeHost } from './serialize.js';
+import { serializeHost, serializeVolume } from './serialize.js';
 
 export type JournalKind = 'info' | 'success' | 'warning' | 'danger';
 
@@ -95,4 +95,36 @@ export async function journalVm(
 ): Promise<void> {
   await write(db, VM_OBJECT_TYPE, vmId, kind, comments);
   await emitVmUpdated(db, vmId);
+}
+
+/** Push the volume's current state so an open detail page's sections reload it. */
+async function emitVolumeUpdated(db: Db, volumeId: number): Promise<void> {
+  try {
+    const row = await new Repository<Record<string, unknown>>(db, getTable(T.volume)!).retrieve(
+      volumeId,
+    );
+    if (!row) return;
+    const data = await serializeVolume(db, row);
+    broadcast({
+      type: 'change',
+      event: 'updated',
+      object_type: META.volume.objectType,
+      table: T.volume,
+      id: volumeId,
+      data,
+    });
+  } catch {
+    /* a missed notification only means the page refreshes later */
+  }
+}
+
+/** A journal entry on a volume (backup created, restore attempted…); open pages reload it. */
+export async function journalVolume(
+  db: Db,
+  volumeId: number,
+  kind: JournalKind,
+  comments: string,
+): Promise<void> {
+  await write(db, META.volume.objectType, volumeId, kind, comments);
+  await emitVolumeUpdated(db, volumeId);
 }

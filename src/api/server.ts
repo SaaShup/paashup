@@ -47,6 +47,7 @@ import '../service-links.js'; // registers the service-links entity + the /refre
 import { Serializer, getSerializer } from './serializer.js';
 import { buildOpenApi } from './openapi.js';
 import { externalBaseUrl, applyOriginDefaults } from './origin.js';
+import type { PluginRouteResult } from '../plugins/types.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -252,6 +253,20 @@ function send(res: http.ServerResponse, status: number, body?: unknown): void {
   res.end(json);
 }
 
+function sendResult(res: http.ServerResponse, result: PluginRouteResult): void {
+  if (result.stream) {
+    const headers: Record<string, string> = {
+      'Content-Type': result.stream.contentType ?? 'application/octet-stream',
+    };
+    if (result.stream.contentLength != null)
+      headers['Content-Length'] = String(result.stream.contentLength);
+    res.writeHead(result.status, headers);
+    result.stream.data.pipe(res);
+    return;
+  }
+  send(res, result.status, result.body);
+}
+
 /** Map driver constraint errors to a 400 with a NetBox-ish detail. */
 function toApiError(err: unknown): ApiError {
   if (err instanceof ApiError) return err;
@@ -416,6 +431,21 @@ export function createApiServer(opts: ServerOptions): http.Server {
       // but no entities (e.g. netbox-migrate), so it can probe their /ui/ manifest.
       if (method === 'GET' && path === '/api/plugins/') {
         return send(res, 200, { results: loadedPlugins() });
+      }
+      // Public relay: an agent fetches a volume backup through
+      // pinned connection to the source agent, instead of trusting it directly
+      if (method === 'GET' && path.startsWith('/api/plugins/docker/volume-relay/')) {
+        const custom = matchRoute(method, path);
+        if (custom) {
+          const result = await custom.route.handler({
+            db,
+            params: custom.params,
+            query: new URL(req.url ?? '/', baseUrl).searchParams,
+            body: undefined,
+            origin: externalBaseUrl(req, fixedBase),
+          });
+          return sendResult(res, result);
+        }
       }
       // Status/health (public, no DB) — for monitoring, CD checks, and external tooling.
       // {status, version} plus the loaded plugins as a NetBox-style {name: version} map.
@@ -601,7 +631,7 @@ export function createApiServer(opts: ServerOptions): http.Server {
           body,
           origin: externalBaseUrl(req, fixedBase),
         });
-        return send(res, result.status, result.body);
+        return sendResult(res, result);
       }
 
       const route = resolve(url.pathname, collections);

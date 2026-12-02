@@ -12,6 +12,8 @@ import { fieldLabel, formatUnit, maskSecret, pillFor } from '../format.js';
 import StatusPill from '../components/StatusPill.vue';
 import KeyValueEditor from '../components/KeyValueEditor.vue';
 import SshKeyDeployments from '../components/SshKeyDeployments.vue';
+import BackupVolumeForm from '../components/BackupVolumeForm.vue';
+import RestoreVolumeForm from '../components/RestoreVolumeForm.vue';
 import OpenStackConsole from '../components/OpenStackConsole.vue';
 import ContainerTerminal from '../components/ContainerTerminal.vue';
 import { fromPairs, toPairs, type Pair } from '../keyValue.js';
@@ -32,6 +34,16 @@ const loading = ref(false);
 const error = ref('');
 const editing = ref(false);
 const refreshing = ref(false);
+const backupSource = ref<Obj | null>(null);
+const restoreSource = ref<Obj | null>(null);
+function onVolumeBackedUp() {
+  backupSource.value = null;
+  load(true);
+}
+function onVolumeRestored() {
+  restoreSource.value = null;
+  load(true);
+}
 // A VM that is a server of an OpenStack cloud: deleting it here deletes the server on OpenStack.
 const OPENSTACK_SERVERS = '/api/plugins/openstack/servers/';
 const vmServer = ref<{ cloud: string; cloudId: number; region: string } | null>(null);
@@ -724,6 +736,12 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
       <button v-if="config?.refresh" class="btn btn-ok" :disabled="refreshing" @click="refresh">
         {{ refreshing ? 'Refreshing…' : 'Refresh' }}
       </button>
+      <button v-if="config?.volumeActions && obj" class="btn" @click="backupSource = obj">
+        Backup
+      </button>
+      <button v-if="config?.volumeActions && obj" class="btn" @click="restoreSource = obj">
+        Restore
+      </button>
       <button v-if="resource.writable && resource.model" class="btn" @click="editing = true">
         Edit
       </button>
@@ -1100,6 +1118,18 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
       :object="obj"
       @saved="onEditSaved"
       @cancel="editing = false"
+    />
+    <BackupVolumeForm
+      v-if="backupSource"
+      :source="backupSource"
+      @cancel="backupSource = null"
+      @saved="onVolumeBackedUp"
+    />
+    <RestoreVolumeForm
+      v-if="restoreSource"
+      :target="restoreSource"
+      @cancel="restoreSource = null"
+      @saved="onVolumeRestored"
     />
 
     <Teleport to="body">

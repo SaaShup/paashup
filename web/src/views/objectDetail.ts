@@ -22,6 +22,8 @@ export interface DetailConfig {
   regionStatus?: boolean;
   /** Show the object's `content` as a terminal, with the script's variables (init script). */
   script?: boolean;
+  /** Show Backup/Restore buttons in the header (Docker volume). */
+  volumeActions?: boolean;
 }
 
 const byFk = (param: string) => async (endpoint: string, id: number) =>
@@ -138,6 +140,45 @@ export const DETAIL: Record<string, DetailConfig> = {
           (
             await api.list(endpoint, {
               assigned_object_type: 'virtualization.virtualdisk',
+              assigned_object_id: id,
+              ordering: '-id',
+              limit: 20,
+            })
+          ).results,
+      },
+    ],
+  },
+  plugin_docker_volume: {
+    volumeActions: true,
+    sections: [
+      {
+        title: 'Backups',
+        table: 'plugin_docker_volume_backup',
+        empty: 'No backups',
+        // Keyed by host + name, not the volume's own id: a host refresh deletes and
+        // recreates every volume (new id each time), so the id isn't stable — the name is.
+        load: async (endpoint, _id, obj) => {
+          const hostId = (obj.host as { id?: unknown } | undefined)?.id;
+          if (hostId == null) return [];
+          return (
+            await api.list(endpoint, {
+              host_id: String(hostId),
+              volume_name: String(obj.name ?? ''),
+              ordering: '-id',
+              limit: 20,
+            })
+          ).results;
+        },
+      },
+      {
+        // what happened to it through paashup (backup created, restore attempted…)
+        title: 'Journal',
+        table: 'extras_journalentry',
+        empty: 'No journal entries',
+        load: async (endpoint, id) =>
+          (
+            await api.list(endpoint, {
+              assigned_object_type: 'plugins.dockervolume',
               assigned_object_id: id,
               ordering: '-id',
               limit: 20,

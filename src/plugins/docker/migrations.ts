@@ -586,3 +586,57 @@ export const CONTAINER_HEALTHCHECK_MIGRATION: PluginMigration = {
   sqlite: containerHealthcheckSqlite,
   mariadb: containerHealthcheckMariadb,
 };
+
+const volumeBackupSqlite = `
+CREATE TABLE IF NOT EXISTS plugin_docker_volume_backup (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  host_id INTEGER NOT NULL REFERENCES plugin_docker_host(id) ON DELETE CASCADE,
+  volume_id INTEGER REFERENCES plugin_docker_volume(id) ON DELETE SET NULL,
+  backup_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+)
+`;
+const volumeBackupMariadb = `
+CREATE TABLE IF NOT EXISTS plugin_docker_volume_backup (
+  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  host_id BIGINT NOT NULL,
+  volume_id BIGINT,
+  backup_id VARCHAR(64) NOT NULL,
+  url VARCHAR(2048) NOT NULL,
+  created_at VARCHAR(64) NOT NULL,
+  expires_at VARCHAR(64) NOT NULL,
+  FOREIGN KEY (host_id) REFERENCES plugin_docker_host(id) ON DELETE CASCADE,
+  FOREIGN KEY (volume_id) REFERENCES plugin_docker_volume(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+`;
+
+export const VOLUME_BACKUP_MIGRATION: PluginMigration = {
+  version: '0011_volume_backup',
+  sqlite: volumeBackupSqlite,
+  mariadb: volumeBackupMariadb,
+};
+
+const volumeBackupNameSqlite = `
+ALTER TABLE plugin_docker_volume_backup ADD COLUMN volume_name TEXT;
+
+UPDATE plugin_docker_volume_backup
+SET volume_name = (
+  SELECT name FROM plugin_docker_volume WHERE plugin_docker_volume.id = plugin_docker_volume_backup.volume_id
+)
+WHERE volume_id IS NOT NULL
+`;
+const volumeBackupNameMariadb = `
+ALTER TABLE plugin_docker_volume_backup ADD COLUMN volume_name VARCHAR(255);
+
+UPDATE plugin_docker_volume_backup b
+JOIN plugin_docker_volume v ON v.id = b.volume_id
+SET b.volume_name = v.name
+`;
+
+export const VOLUME_BACKUP_NAME_MIGRATION: PluginMigration = {
+  version: '0012_volume_backup_name',
+  sqlite: volumeBackupNameSqlite,
+  mariadb: volumeBackupNameMariadb,
+};

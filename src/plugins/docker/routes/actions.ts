@@ -266,7 +266,12 @@ export const actionRoutes: PluginRoute[] = [
           await journalVolume(db, Number(params.id), 'danger', `Restore failed: ${text}`);
           return badGateway(text);
         }
-        await journalVolume(db, Number(params.id), 'success', 'Restored from backup');
+        await journalVolume(
+          db,
+          Number(params.id),
+          'success',
+          `Restored from backup (${(backup as Row).volume_name}, created ${(backup as Row).created_at})`,
+        );
         return { status: 200, body: { success: true, payload: text ? JSON.parse(text) : null } };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

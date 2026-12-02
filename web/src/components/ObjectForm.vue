@@ -741,7 +741,7 @@ async function submit() {
           <div class="control">
             <select v-model.number="backupId" :disabled="backupsLoading">
               <option :value="null">
-                {{ backupsLoading ? 'Loading backups…' : 'None — leave it empty' }}
+                {{ backupsLoading ? 'Loading backups…' : '-' }}
               </option>
               <option v-for="b in backups" :key="b.id" :value="b.id">{{ backupLabel(b) }}</option>
             </select>

@@ -9,6 +9,8 @@ import ObjectTable from '../components/ObjectTable.vue';
 import ObjectForm from '../components/ObjectForm.vue';
 import AddVmForm from '../components/AddVmForm.vue';
 import AddVolumeForm from '../components/AddVolumeForm.vue';
+import BackupVolumeForm from '../components/BackupVolumeForm.vue';
+import RestoreVolumeForm from '../components/RestoreVolumeForm.vue';
 import { confirmDialog, confirmDialogChecked } from '../composables/confirm.js';
 import IpRangeAddresses from '../components/IpRangeAddresses.vue';
 import { DETAIL_TABLES } from './objectDetail.js';
@@ -43,6 +45,8 @@ const error = ref('');
 const formOpen = ref(false);
 const editing = ref<Obj | null>(null);
 const addrRange = ref<Obj | null>(null); // IP range whose addresses are being browsed
+const backupSource = ref<Obj | null>(null); // docker volume row being backed up
+const restoreSource = ref<Obj | null>(null); // docker volume row being restored into
 const selectedIds = ref<number[]>([]); // checked container rows — toolbar ops act on these
 
 // Per-column header filters: { fieldName -> selected value } sent as `?<field>=<value>`,
@@ -76,6 +80,7 @@ async function loadVmServers() {
 }
 const isVolume = computed(() => resource.value?.table === 'virtualization_virtual_disk');
 const isContainer = computed(() => resource.value?.table === 'plugin_docker_container');
+const isDockerVolume = computed(() => resource.value?.table === 'plugin_docker_volume');
 const isHost = computed(() => resource.value?.table === 'plugin_docker_host');
 const isDockerImage = computed(() => resource.value?.table === 'plugin_docker_image');
 // Docker entities whose real counterpart is removed from the host on delete, and whose
@@ -343,6 +348,14 @@ function onVmCreated(vmId?: number | null) {
     reloadSoon();
   }
 }
+/** A volume backup/restore completed: just close its popup — the Backups/Journal
+ *  sections on the volume's own detail page are where the result is visible. */
+function onVolumeBackedUp() {
+  backupSource.value = null;
+}
+function onVolumeRestored() {
+  restoreSource.value = null;
+}
 /** A volume was created: open its page, visible right away without waiting for a resync. */
 function onVolumeCreated(diskId?: number) {
   formOpen.value = false;
@@ -430,10 +443,26 @@ function actionTo(row: Obj): Route | null {
     return { view: 'list', table: 'plugin_keycloak_redirect_url', filters: { client: id } };
   return null;
 }
-/** Per-row extra button for the rows with no link: IP ranges open their addresses. */
-function onAction(row: Obj) {
+/** Per-row extra buttons for the rows with no link: IP ranges open their addresses,
+ *  Docker volumes open the Backup or Restore popup. */
+function onAction({ row, label }: { row: Obj; label: string }) {
+  if (isDockerVolume.value) {
+    if (label === 'Backup') backupSource.value = row;
+    else if (label === 'Restore') restoreSource.value = row;
+    return;
+  }
   addrRange.value = row;
 }
+/** The extra row buttons for the current table (Keycloak hierarchy, IP range addresses,
+ *  Docker volume Backup/Restore) — at most one table's set applies at a time. */
+const rowActions = computed(() => {
+  if (isKcServer.value) return [{ label: 'Realms', to: actionTo }];
+  if (isKcRealm.value) return [{ label: 'Clients', to: actionTo }];
+  if (isKcClient.value) return [{ label: 'Redirect URLs', to: actionTo }];
+  if (resource.value?.table === 'ipam_iprange') return [{ label: 'IPs' }];
+  if (isDockerVolume.value) return [{ label: 'Backup' }, { label: 'Restore' }];
+  return [];
+});
 /** The "Used by" count's route: the containers list, filtered to just the dependent ones.
  *  An image is a direct FK on the container (`?image=<id>`); a volume isn't (the link is
  *  through the mount child table), so it's filtered by the specific container ids instead
@@ -554,24 +583,13 @@ function usedByTo(row: Obj): Route | null {
         :preferred="PREFERRED_COLUMNS[resource.table]"
         :hidden="HIDDEN_COLUMNS[resource.table]"
         :editable="resource.writable"
-        :extra-action="
-          isKcServer
-            ? 'Realms'
-            : isKcRealm
-              ? 'Clients'
-              : isKcClient
-                ? 'Redirect URLs'
-                : resource.table === 'ipam_iprange'
-                  ? 'IPs'
-                  : undefined
-        "
+        :extra-actions="rowActions"
         :selectable="selectable"
         :selected="selectedIds"
         :filters="filters"
         :filter-options="tableFilterOptions"
         :expandable="EXPANDABLE_COLUMNS[resource.table]"
         :link-to="openTo"
-        :action-to="actionTo"
         :used-by-to="usedByTo"
         @delete="del"
         @edit="edit"
@@ -612,6 +630,18 @@ function usedByTo(row: Obj): Route | null {
     />
 
     <IpRangeAddresses v-if="addrRange" :range="addrRange" @close="addrRange = null" />
+    <BackupVolumeForm
+      v-if="backupSource"
+      :source="backupSource"
+      @cancel="backupSource = null"
+      @saved="onVolumeBackedUp"
+    />
+    <RestoreVolumeForm
+      v-if="restoreSource"
+      :target="restoreSource"
+      @cancel="restoreSource = null"
+      @saved="onVolumeRestored"
+    />
   </div>
 </template>
 

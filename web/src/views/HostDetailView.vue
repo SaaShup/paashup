@@ -14,6 +14,10 @@ import ObjectForm from '../components/ObjectForm.vue';
 import { confirmDialog } from '../composables/confirm.js';
 import { briefTarget } from './objectDetail.js';
 import { PREFERRED_COLUMNS, HIDDEN_COLUMNS } from '../listColumns.js';
+import BackupVolumeForm from '../components/BackupVolumeForm.vue';
+import RestoreVolumeForm from '../components/RestoreVolumeForm.vue';
+
+const VOLUME_TABLE = 'plugin_docker_volume';
 
 // The host's sub-resources, shown one categorised section each. Containers come first
 // (the primary thing operators look at), then images/volumes/networks; registries lead.
@@ -47,6 +51,8 @@ const error = ref('');
 
 // edit/create modal
 const form = ref<{ resource: Resource; object: Obj | null; defaults: Obj | null } | null>(null);
+const backupSource = ref<Obj | null>(null); // volume row being backed up
+const restoreSource = ref<Obj | null>(null); // volume row being restored into
 
 const get = (k: string): unknown => (host.value as Record<string, unknown> | null)?.[k];
 const title = computed(() => scalarText(get('display') ?? get('name')));
@@ -177,6 +183,9 @@ function containerTo(row: Obj): Route | null {
     ? { view: 'detail', table: containerResource.value.table, id: (row as { id: number }).id }
     : null;
 }
+function volumeTo(row: Obj): Route | null {
+  return { view: 'detail', table: VOLUME_TABLE, id: (row as { id: number }).id };
+}
 /** The "Used by" count's route in the Images/Volumes sections — same filtering as the
  *  top-level lists (see ResourceListView's `usedByTo`). */
 function usedByTo(categoryTable: string, row: Obj): Route | null {
@@ -194,6 +203,10 @@ function usedByTo(categoryTable: string, row: Obj): Route | null {
     .filter((id): id is number => typeof id === 'number')
     .map(String);
   return ids.length ? { view: 'list', table: CONTAINER_TABLE, filters: { id__in: ids.join(',') } } : null;
+}
+function onVolumeAction({ row, label }: { row: Obj; label: string }) {
+  if (label === 'Backup') backupSource.value = row;
+  else if (label === 'Restore') restoreSource.value = row;
 }
 
 // ---- container selection + bulk ops ----
@@ -302,12 +315,16 @@ async function bulkOp(op: string) {
             :editable="c.resource.writable"
             :preferred="PREFERRED_COLUMNS[c.table]"
             :hidden="HIDDEN_COLUMNS[c.table]"
-            :link-to="c.table === CONTAINER_TABLE ? containerTo : undefined"
+            :link-to="
+              c.table === CONTAINER_TABLE ? containerTo : c.table === VOLUME_TABLE ? volumeTo : undefined
+            "
             :used-by-to="(row) => usedByTo(c.table, row)"
             :selectable="c.table === CONTAINER_TABLE"
             :selected="selected"
+            :extra-actions="c.table === VOLUME_TABLE ? [{ label: 'Backup' }, { label: 'Restore' }] : []"
             @edit="(row) => edit(c.resource, row)"
             @delete="(id) => del(c.resource, id)"
+            @action="onVolumeAction"
             @toggle="toggleSel"
             @toggle-all="toggleAllSel"
           />
@@ -323,6 +340,18 @@ async function bulkOp(op: string) {
       :defaults="form.defaults"
       @saved="onSaved"
       @cancel="form = null"
+    />
+    <BackupVolumeForm
+      v-if="backupSource"
+      :source="backupSource"
+      @cancel="backupSource = null"
+      @saved="backupSource = null"
+    />
+    <RestoreVolumeForm
+      v-if="restoreSource"
+      :target="restoreSource"
+      @cancel="restoreSource = null"
+      @saved="restoreSource = null"
     />
   </div>
 </template>

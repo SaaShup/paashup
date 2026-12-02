@@ -84,6 +84,14 @@ export interface PluginRouteContext {
 export interface PluginRouteResult {
   readonly status: number;
   readonly body?: unknown;
+  /**
+   * A raw body streamed to the client as-is (binary relay)
+   */
+  readonly stream?: {
+    readonly data: NodeJS.ReadableStream;
+    readonly contentType?: string;
+    readonly contentLength?: number;
+  };
 }
 
 export interface PluginWebSocketContext {

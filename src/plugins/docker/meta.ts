@@ -27,6 +27,7 @@ export const T = {
   device: 'plugin_docker_device',
   sysctl: 'plugin_docker_sysctl',
   vmSshKey: 'plugin_docker_vm_ssh_key',
+  volumeBackup: 'plugin_docker_volume_backup',
 } as const;
 
 const TAGS = { name: 'tags', kind: 'tags', target: 'Tag', targetTable: 'extras_tag' } as const;
@@ -451,6 +452,73 @@ const volumeMeta: TableMeta = {
   ],
 };
 
+const volumeBackupMeta: TableMeta = {
+  model: 'DockerVolumeBackup',
+  table: T.volumeBackup,
+  section: 'plugins',
+  endpoint: '/api/plugins/docker/volume-backups/',
+  origin: 'plugin',
+  pk: 'id',
+  objectType: 'plugins.dockervolumebackup',
+  readOnly: false,
+  relations: [],
+  counts: [],
+  columns: [
+    {
+      name: 'host',
+      column: 'host_id',
+      tsKind: 'number',
+      nullable: false,
+      writable: true,
+      required: true,
+      references: 'DockerHost',
+    },
+    {
+      name: 'volume_name',
+      column: 'volume_name',
+      tsKind: 'string',
+      nullable: false,
+      writable: true,
+      required: true,
+      maxLength: 255,
+    },
+    {
+      name: 'backup_id',
+      column: 'backup_id',
+      tsKind: 'string',
+      nullable: false,
+      writable: true,
+      required: true,
+      maxLength: 64,
+    },
+    {
+      name: 'url',
+      column: 'url',
+      tsKind: 'string',
+      nullable: false,
+      writable: true,
+      required: true,
+      maxLength: 2048,
+    },
+    {
+      name: 'created_at',
+      column: 'created_at',
+      tsKind: 'string',
+      nullable: false,
+      writable: true,
+      required: true,
+    },
+    {
+      name: 'expires_at',
+      column: 'expires_at',
+      tsKind: 'string',
+      nullable: false,
+      writable: true,
+      required: true,
+    },
+  ],
+};
+
 const networkMeta: TableMeta = {
   model: 'DockerNetwork',
   table: T.network,
@@ -797,6 +865,7 @@ export const ENTITY_METAS: TableMeta[] = [
   networkMeta,
   containerMeta,
   vmSshKeyMeta,
+  volumeBackupMeta,
 ];
 
 /** Convenience map for the routes/serializer. */
@@ -808,6 +877,7 @@ export const META = {
   network: networkMeta,
   container: containerMeta,
   vmSshKey: vmSshKeyMeta,
+  volumeBackup: volumeBackupMeta,
 } as const;
 
 /**

@@ -18,6 +18,8 @@ import {
   type SubnetPreset,
 } from '../views/networkDetail.js';
 import { BASE } from '../base.js';
+import { agentErrorMessage } from '../agentError.js';
+import { loadAvailableBackups, backupLabel, type BackupRow } from '../volumeBackups.js';
 
 const props = defineProps<{
   model: string;
@@ -26,7 +28,10 @@ const props = defineProps<{
   /** Create-mode initial field values (e.g. { host: 14 } when adding from a host page). */
   defaults?: Obj | null;
 }>();
-const emit = defineEmits<{ (e: 'saved'): void; (e: 'cancel'): void }>();
+const emit = defineEmits<{
+  (e: 'saved', created?: Obj): void;
+  (e: 'cancel'): void;
+}>();
 
 const ui = useUiStore();
 // the table of the model being edited: tells which unit a field is in (memory → MB)
@@ -38,6 +43,21 @@ const errors = ref<Record<string, unknown>>({});
 const general = ref('');
 const busy = ref(false);
 const isEdit = !!props.object;
+
+// Creating a Docker volume: offer an extra, optional "restore a backup into it right away" field.
+const isDockerVolumeCreate = computed(() => !isEdit && table.value === 'plugin_docker_volume');
+const backups = ref<BackupRow[]>([]);
+const backupsLoading = ref(true);
+const backupId = ref<number | null>(null);
+onMounted(async () => {
+  if (!isDockerVolumeCreate.value) return;
+  const endpoint = ui.resources.find((r) => r.table === 'plugin_docker_volume_backup')?.endpoint;
+  try {
+    if (endpoint) backups.value = await loadAvailableBackups(endpoint);
+  } finally {
+    backupsLoading.value = false;
+  }
+});
 
 // An init script: the variables found in its text as it is typed, and which of them must be
 // shown first in the VM creation form.
@@ -515,9 +535,21 @@ async function submit() {
   if (!payload) return;
   busy.value = true;
   try {
-    if (isEdit) await api.update(props.endpoint, (props.object as { id: number }).id, payload);
-    else await api.create(props.endpoint, payload);
-    emit('saved'); // the WebSocket event updates the list
+    if (isEdit) {
+      await api.update(props.endpoint, (props.object as { id: number }).id, payload);
+      emit('saved'); // the WebSocket event updates the list
+    } else {
+      const created = await api.create<{ id: number }>(props.endpoint, payload);
+      if (isDockerVolumeCreate.value && backupId.value != null) {
+        try {
+          await api.post(`${props.endpoint}${created.id}/restore/`, { backup_id: backupId.value });
+        } catch (e) {
+          general.value = agentErrorMessage(e); // volume was created; the restore itself failed
+          return;
+        }
+      }
+      emit('saved', created);
+    }
   } catch (e) {
     if (e instanceof ApiError && e.detail && typeof e.detail === 'object') {
       const d = e.detail as Record<string, unknown>;
@@ -702,6 +734,17 @@ async function submit() {
                 </template>
               </div>
             </template>
+          </div>
+        </div>
+        <div v-if="isDockerVolumeCreate" class="row">
+          <label>restore backup</label>
+          <div class="control">
+            <select v-model.number="backupId" :disabled="backupsLoading">
+              <option :value="null">
+                {{ backupsLoading ? 'Loading backups…' : 'None — leave it empty' }}
+              </option>
+              <option v-for="b in backups" :key="b.id" :value="b.id">{{ backupLabel(b) }}</option>
+            </select>
           </div>
         </div>
         <div class="actions">

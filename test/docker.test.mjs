@@ -88,6 +88,8 @@ test('plugin loads and registers its migration once', async () => {
       'plugin:docker:0008_volume_state',
       'plugin:docker:0009_network_subnet',
       'plugin:docker:0010_container_healthcheck',
+      'plugin:docker:0011_volume_backup',
+      'plugin:docker:0012_volume_backup_name',
     ],
   );
 });

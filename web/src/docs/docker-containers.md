@@ -60,8 +60,9 @@ request to the host's agent.
 The container detail page in the UI has **Logs** and **Terminal** tabs (both only work
 once the container actually exists on the host):
 
-- **Logs**: `GET /api/plugins/docker/containers/{id}/logs/`. *Refresh* re-fetches;
-  *Follow* polls every few seconds and keeps the tail in view.
+- **Logs**: `GET /api/plugins/docker/containers/{id}/logs/stream/` relays the agent's
+  `docker logs --follow` as a live, never-ending stream — on as soon as the tab opens, tail
+  kept in view. *Refresh* reconnects.
 - **Terminal**: `WS /api/plugins/docker/containers/{id}/ws/` relays a real interactive
   shell (`sh` by default; change the *Shell* field to use another). Keystrokes stream
   live, so `cd`, editors, `top`, and coloured prompts behave like a real terminal.

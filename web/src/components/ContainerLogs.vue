@@ -1,16 +1,15 @@
 <script setup lang="ts">
 // Container logs panel, rendered in a read-only xterm.js so ANSI colours show like in a
-// terminal. Logs come from the agent through paashup (GET …/containers/{id}/logs/),
-// fetched when the panel is shown, on Refresh, or polled while "Follow" is on. The
-// section can go browser-fullscreen.
-import { ref, watch, nextTick, onMounted, onUnmounted } from 'vue';
+// terminal. Logs live-stream from the agent through paashup (GET …/containers/{id}/logs/
+// stream/, the agent's `docker logs --follow` relayed chunk by chunk) as soon as the panel
+// is shown; Refresh just reconnects the stream. The section can go browser-fullscreen.
+import { ref, nextTick, onMounted, onUnmounted } from 'vue';
 import { api } from '../api/client.js';
-import { execOutputText, failureText } from '../views/containerDetail.js';
+import { failureText } from '../views/containerDetail.js';
 import {
   hasXterm,
   openTerminal,
   safeFit,
-  stripDockerFrames,
   fullscreenSupported,
   isFullscreen,
   toggleFullscreen,
@@ -26,17 +25,15 @@ const props = defineProps<{
 const root = ref<HTMLElement | null>(null);
 const pane = ref<HTMLElement | null>(null);
 const loaded = ref(false);
-const loading = ref(false);
+const connecting = ref(false);
+const streaming = ref(false);
 const error = ref('');
-const follow = ref(false);
 const fullscreen = ref(false);
 const xtermMissing = ref(false);
-const POLL_MS = 3000;
-let timer: ReturnType<typeof setInterval> | null = null;
+let streamAbort: AbortController | null = null;
 let term: XTerminal | null = null;
 let fit: XFitAddon | null = null;
 let observer: ResizeObserver | null = null;
-let last = ''; // last rendered text, to skip redundant redraws while following
 
 function ensureTerminal() {
   if (term || !pane.value) return;
@@ -55,43 +52,47 @@ function ensureTerminal() {
   observer.observe(pane.value);
 }
 
-function render(text: string) {
-  ensureTerminal();
-  if (!term) return;
-  if (text === last && loaded.value) return;
-  last = text;
-  const t = term;
-  t.reset();
-  t.write(stripDockerFrames(text) || '\x1b[90m(no output)\x1b[0m', () => t.scrollToBottom());
+function stopStream() {
+  streamAbort?.abort();
+  streamAbort = null;
+  streaming.value = false;
 }
 
-async function load() {
-  if (!props.path || !props.containerId || loading.value) return;
-  loading.value = true;
+async function startStream() {
+  if (!props.path || !props.containerId) return;
+  stopStream();
+  ensureTerminal();
+  if (!term) return; // xterm failed to load — nothing to stream into
+  const controller = new AbortController();
+  streamAbort = controller;
   error.value = '';
+  connecting.value = true;
   try {
-    const body = await api.get<unknown>(props.path);
-    await nextTick();
-    render(typeof body === 'string' ? body : execOutputText(body));
+    const resp = await api.stream(`${props.path}stream/`, controller.signal);
+    if (controller.signal.aborted) return;
+    term.reset();
     loaded.value = true;
+    connecting.value = false;
+    streaming.value = true;
+    const reader = resp.body!.getReader();
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (controller.signal.aborted) break;
+      if (value) term.write(decoder.decode(value, { stream: !done }));
+      if (done) break;
+    }
   } catch (e) {
+    if (controller.signal.aborted) return; // stopped on purpose (Refresh / unmount)
     error.value = failureText(e);
   } finally {
-    loading.value = false;
+    connecting.value = false;
+    if (streamAbort === controller) {
+      streamAbort = null;
+      streaming.value = false;
+    }
   }
 }
-
-function stopPolling() {
-  if (timer) clearInterval(timer);
-  timer = null;
-}
-watch(follow, (on) => {
-  stopPolling();
-  if (on) {
-    void load();
-    timer = setInterval(() => void load(), POLL_MS);
-  }
-});
 
 async function onFullscreen() {
   if (!root.value) return;
@@ -107,10 +108,10 @@ function onFullscreenChange() {
 
 onMounted(() => {
   document.addEventListener('fullscreenchange', onFullscreenChange);
-  void load();
+  void startStream();
 });
 onUnmounted(() => {
-  stopPolling();
+  stopStream();
   document.removeEventListener('fullscreenchange', onFullscreenChange);
   observer?.disconnect();
   term?.dispose();
@@ -122,13 +123,14 @@ onUnmounted(() => {
   <section ref="root" class="console" :class="{ fullscreen }">
     <h4>
       Logs
-      <span v-if="loading" class="status">refreshing…</span>
+      <span v-if="streaming" class="status live">live</span>
+      <span v-else-if="connecting" class="status">connecting…</span>
       <span class="spacer" />
-      <label class="follow">
-        <input v-model="follow" type="checkbox" :disabled="!containerId" />
-        Follow
-      </label>
-      <button class="btn btn-ghost sm" :disabled="!containerId || loading" @click="load">
+      <button
+        class="btn btn-ghost sm"
+        :disabled="!containerId || connecting"
+        @click="startStream"
+      >
         Refresh
       </button>
       <button
@@ -147,7 +149,7 @@ onUnmounted(() => {
     <p v-else-if="xtermMissing" class="error">
       The terminal library (xterm.js) could not be loaded from the CDN.
     </p>
-    <p v-else-if="!loaded" class="empty">Loading logs…</p>
+    <p v-else-if="!loaded" class="empty">Connecting to logs…</p>
     <div
       v-show="containerId && !error && !xtermMissing"
       ref="pane"
@@ -174,8 +176,7 @@ onUnmounted(() => {
   border-radius: 0;
   background: var(--terminal-bg);
 }
-.console.fullscreen h4,
-.console.fullscreen .follow {
+.console.fullscreen h4 {
   color: var(--terminal-fg);
 }
 h4 {
@@ -188,6 +189,9 @@ h4 {
   font-size: 0.75rem;
   font-weight: normal;
   color: var(--muted);
+}
+.status.live {
+  color: var(--ok);
 }
 .spacer {
   flex: 1;
@@ -203,15 +207,6 @@ h4 {
 .error {
   color: var(--danger);
   margin: 4px 0 0;
-}
-.follow {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.8rem;
-  font-weight: normal;
-  color: var(--muted);
-  cursor: pointer;
 }
 .pane {
   height: 60vh;

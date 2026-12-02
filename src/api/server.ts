@@ -261,7 +261,9 @@ function sendResult(res: http.ServerResponse, result: PluginRouteResult): void {
     if (result.stream.contentLength != null)
       headers['Content-Length'] = String(result.stream.contentLength);
     res.writeHead(result.status, headers);
-    result.stream.data.pipe(res);
+    const source = result.stream.data;
+    res.on('close', () => (source as { destroy?: () => void }).destroy?.());
+    source.pipe(res);
     return;
   }
   send(res, result.status, result.body);

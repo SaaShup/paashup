@@ -1,5 +1,5 @@
-// ContainerLogs.vue: fetches the agent's logs through the paashup proxy and renders them
-// in a (faked) xterm.js pane. `Terminal`/`FitAddon` are ambient CDN globals — a fake is
+// ContainerLogs.vue: live-streams the agent's logs through the paashup proxy and renders
+// them in a (faked) xterm.js pane. `Terminal`/`FitAddon` are ambient CDN globals — a fake is
 // installed on `globalThis` for each test — and `ResizeObserver` is stubbed since jsdom
 // doesn't implement it.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -54,6 +54,59 @@ class FakeResizeObserver {
   disconnect() {}
 }
 
+/** A fake fetch Response whose body a test can feed chunks into (and end, or have aborted)
+ *  on demand, standing in for the agent's live log stream. */
+function fakeStream(signal?: AbortSignal) {
+  const queue: Uint8Array[] = [];
+  let pending: ((r: { value?: Uint8Array; done: boolean }) => void) | null = null;
+  let ended = false;
+  const settle = (r: { value?: Uint8Array; done: boolean }) => {
+    if (!pending) return;
+    const resolve = pending;
+    pending = null;
+    resolve(r);
+  };
+  signal?.addEventListener('abort', () => settle({ done: true }));
+  const reader = {
+    read: () =>
+      new Promise<{ value?: Uint8Array; done: boolean }>((resolve) => {
+        if (signal?.aborted) return resolve({ done: true });
+        if (queue.length) return resolve({ value: queue.shift(), done: false });
+        if (ended) return resolve({ done: true });
+        pending = resolve;
+      }),
+  };
+  return {
+    response: { body: { getReader: () => reader } } as unknown as Response,
+    push: (text: string) => {
+      const chunk = new TextEncoder().encode(text);
+      if (pending) settle({ value: chunk, done: false });
+      else queue.push(chunk);
+    },
+    end: () => {
+      ended = true;
+      settle({ done: true });
+    },
+  };
+}
+
+/** Installs `api.stream` as a controllable fake and returns it plus a getter for the
+ *  AbortSignal passed on the most recent call. */
+function installFakeApiStream() {
+  let stream: ReturnType<typeof fakeStream> | undefined;
+  let signal: AbortSignal | undefined;
+  const spy = vi.spyOn(api, 'stream').mockImplementation(async (_path, sig) => {
+    signal = sig;
+    stream = fakeStream(sig);
+    return stream.response;
+  });
+  return {
+    spy,
+    current: () => stream!,
+    signal: () => signal,
+  };
+}
+
 describe('ContainerLogs', () => {
   beforeEach(() => {
     installFakeXterm();
@@ -66,62 +119,38 @@ describe('ContainerLogs', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows the "unavailable" message and never calls the proxy when there is no ContainerID', async () => {
-    const get = vi.spyOn(api, 'get');
+  it('shows the "unavailable" message and never opens a stream when there is no ContainerID', async () => {
+    const stream = vi.spyOn(api, 'stream');
     const w = mount(ContainerLogs, {
       props: { path: '/api/plugins/docker/containers/1/logs/', containerId: null },
     });
     await flushPromises();
     expect(w.text()).toContain('logs are unavailable');
-    expect(get).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
     expect(w.find('[data-testid="logs"]').isVisible()).toBe(false);
   });
 
-  it('fetches and renders the logs as soon as it is mounted (no click needed)', async () => {
-    const get = vi.spyOn(api, 'get').mockResolvedValue('line one\nline two\n' as never);
+  it('opens a live stream as soon as it is mounted (no click needed) and renders chunks as they arrive', async () => {
+    const { spy, current } = installFakeApiStream();
     const w = mount(ContainerLogs, {
       props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
     });
     await flushPromises();
-    expect(get).toHaveBeenCalledWith('/api/plugins/docker/containers/1/logs/');
-    expect(lastTerm?.written.join('')).toContain('line two');
-    expect(w.text()).not.toContain('Loading logs');
+    expect(spy).toHaveBeenCalledWith(
+      '/api/plugins/docker/containers/1/logs/stream/',
+      expect.anything(),
+    );
+    expect(w.text()).toContain('live');
+
+    current().push('line one\n');
+    await flushPromises();
+    current().push('line two\n');
+    await flushPromises();
+    expect(lastTerm?.written.join('')).toBe('line one\nline two\n');
   });
 
-  it('shows a placeholder for an empty (but successful) log fetch', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue('' as never);
-    mount(ContainerLogs, {
-      props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
-    });
-    await flushPromises();
-    expect(lastTerm?.written.join('')).toContain('(no output)');
-  });
-
-  it('strips Docker multiplex frame headers before writing to the terminal', async () => {
-    const header = '\x01\x00\x00\x00\x00\x00\x00\x03';
-    vi.spyOn(api, 'get').mockResolvedValue(`${header}hi\n` as never);
-    mount(ContainerLogs, {
-      props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
-    });
-    await flushPromises();
-    expect(lastTerm?.written.join('')).toBe('hi\n');
-  });
-
-  it('Refresh re-fetches on demand', async () => {
-    const get = vi.spyOn(api, 'get').mockResolvedValue('v1\n' as never);
-    const w = mount(ContainerLogs, {
-      props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
-    });
-    await flushPromises();
-    get.mockResolvedValue('v2\n' as never);
-    await w.find('button').trigger('click'); // Refresh is the first button (no Follow toggle btn)
-    await flushPromises();
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(lastTerm?.written.join('')).toContain('v2');
-  });
-
-  it('a failed fetch shows the agent error text instead of the pane', async () => {
-    vi.spyOn(api, 'get').mockRejectedValue(new ApiError(502, 'connect ECONNREFUSED'));
+  it('a failed stream shows the agent error text instead of the pane', async () => {
+    vi.spyOn(api, 'stream').mockRejectedValue(new ApiError(502, 'connect ECONNREFUSED'));
     const w = mount(ContainerLogs, {
       props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
     });
@@ -130,65 +159,39 @@ describe('ContainerLogs', () => {
     expect(w.find('[data-testid="logs"]').isVisible()).toBe(false);
   });
 
-  it('Follow polls on an interval and stops when unchecked', async () => {
-    vi.useFakeTimers();
-    try {
-      const get = vi.spyOn(api, 'get').mockResolvedValue('tick\n' as never);
-      const w = mount(ContainerLogs, {
-        props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
-      });
-      await flushPromises();
-      expect(get).toHaveBeenCalledTimes(1); // the initial load on mount
-
-      await w.find('.follow input').setValue(true);
-      await flushPromises();
-      expect(get).toHaveBeenCalledTimes(2); // Follow fetches immediately too
-
-      await vi.advanceTimersByTimeAsync(3000);
-      expect(get).toHaveBeenCalledTimes(3);
-      await vi.advanceTimersByTimeAsync(3000);
-      expect(get).toHaveBeenCalledTimes(4);
-
-      await w.find('.follow input').setValue(false);
-      await vi.advanceTimersByTimeAsync(10000);
-      expect(get).toHaveBeenCalledTimes(4); // no more polling once unchecked
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('the Follow checkbox is disabled without a ContainerID', async () => {
+  it('Refresh reconnects the stream, replacing what was shown before', async () => {
+    const { current } = installFakeApiStream();
     const w = mount(ContainerLogs, {
-      props: { path: '/api/plugins/docker/containers/1/logs/', containerId: null },
+      props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
     });
     await flushPromises();
-    expect(w.find('.follow input').attributes('disabled')).toBeDefined();
+    current().push('before\n');
+    await flushPromises();
+    expect(lastTerm?.written.join('')).toContain('before');
+
+    await w.find('button').trigger('click'); // Refresh is the first button
+    await flushPromises();
+    current().push('after\n');
+    await flushPromises();
+    expect(lastTerm?.written.join('')).toBe('after\n'); // reset, not appended to the old content
   });
 
-  it('disposes the terminal and stops polling on unmount', async () => {
-    vi.useFakeTimers();
-    try {
-      const get = vi.spyOn(api, 'get').mockResolvedValue('x\n' as never);
-      const w = mount(ContainerLogs, {
-        props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
-      });
-      await flushPromises();
-      await w.find('.follow input').setValue(true);
-      await flushPromises();
-      const calls = get.mock.calls.length;
-      const term = lastTerm!;
-      w.unmount();
-      await vi.advanceTimersByTimeAsync(10000);
-      expect(get.mock.calls.length).toBe(calls); // polling stopped
-      expect(term.disposed).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+  it('disposes the terminal and aborts the live stream on unmount', async () => {
+    const { signal } = installFakeApiStream();
+    const w = mount(ContainerLogs, {
+      props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
+    });
+    await flushPromises();
+    const term = lastTerm!;
+    w.unmount();
+    await flushPromises();
+    expect(signal()?.aborted).toBe(true); // the agent connection was torn down
+    expect(term.disposed).toBe(true);
   });
 
   it('shows a message when the xterm CDN library failed to load', async () => {
     uninstallFakeXterm(); // simulate the CDN being unreachable
-    vi.spyOn(api, 'get').mockResolvedValue('hi\n' as never);
+    installFakeApiStream();
     const w = mount(ContainerLogs, {
       props: { path: '/api/plugins/docker/containers/1/logs/', containerId: 'cid-1' },
     });

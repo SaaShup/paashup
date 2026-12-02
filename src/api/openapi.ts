@@ -567,14 +567,14 @@ function addCustomEndpoints(paths: Schema, schemas: Schema): void {
       },
     },
   };
-  paths['/api/plugins/docker/containers/{id}/logs/'] = {
+  paths['/api/plugins/docker/containers/{id}/logs/stream/'] = {
     parameters: idParam,
     get: {
       tags: ['plugins'],
-      operationId: 'docker_container_logs',
-      summary: "Fetch the container's logs from the agent.",
+      operationId: 'docker_container_logs_stream',
+      summary: "Live-follow the container's logs from the agent (chunked, never-ending).",
       responses: {
-        200: { description: '', ...json({ type: 'string' }) },
+        200: { description: '', content: { 'text/plain': { schema: { type: 'string' } } } },
         404: { description: 'Not found' },
         502: { description: 'Agent error' },
       },

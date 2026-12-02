@@ -51,9 +51,8 @@ The detail page of a Docker container has three tabs: **Container** (properties 
 editable collections), **Logs** and **Terminal**. Both panels go through paashup to the
 agent of the container's host, so they only work once the agent has created the container.
 
-- **Logs** — fetched when you open the tab and rendered like a terminal (colours
-  included); *Refresh* fetches them again, *Follow* polls every few seconds and keeps the
-  tail in view.
+- **Logs** — live-streamed as soon as you open the tab and rendered like a terminal
+  (colours included, tail kept in view); *Refresh* reconnects the stream.
 - **Terminal** — a real interactive shell in the container (`sh` by default; change the
   *Shell* field and *Connect* for another one). Keystrokes are streamed live, so `cd`,
   editors, `top` and coloured prompts all behave as in a terminal. *Restart* opens a fresh

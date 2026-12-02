@@ -33,7 +33,7 @@ before(async () => {
   agentLog = [];
   agent = http.createServer((req, res) => {
     agentLog.push(`${req.method} ${req.url}`);
-    if (req.url.endsWith('/logs')) {
+    if (req.url.endsWith('/logs/stream')) {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end('hello from container');
     } else if (req.url.endsWith('/exec')) {
@@ -725,14 +725,17 @@ test('FK write: FK accepts a nested brief object ({ id })', async () => {
   assert.ok(bad.body.registry);
 });
 
-test('agent proxy actions: force_pull / logs / exec', async () => {
+test('agent proxy actions: force_pull / logs stream / exec', async () => {
   const pull = await api('POST', `/api/plugins/docker/images/${ids.image}/force_pull/`);
   assert.equal(pull.status, 200, JSON.stringify(pull.body));
   assert.deepEqual(pull.body, { success: true, payload: { pulled: true } });
 
-  const logs = await api('GET', `/api/plugins/docker/containers/${ids.container}/logs/`);
-  assert.equal(logs.status, 200);
-  assert.equal(logs.body, 'hello from container');
+  // text/plain, not JSON, so fetch it directly instead of through the api() JSON helper
+  const logsRes = await fetch(
+    `${base}/api/plugins/docker/containers/${ids.container}/logs/stream/`,
+  );
+  assert.equal(logsRes.status, 200);
+  assert.equal(await logsRes.text(), 'hello from container');
 
   const exec = await api('POST', `/api/plugins/docker/containers/${ids.container}/exec/`, {
     cmd: ['ls', '-la'],
@@ -740,7 +743,7 @@ test('agent proxy actions: force_pull / logs / exec', async () => {
   assert.equal(exec.status, 200);
   assert.deepEqual(exec.body, { stdout: 'ok' });
 
-  assert.ok(agentLog.some((l) => l.includes('/api/engine/containers/abc123/logs')));
+  assert.ok(agentLog.some((l) => l.includes('/api/engine/containers/abc123/logs/stream')));
 });
 
 test('exec rejects a non-list cmd', async () => {
@@ -780,7 +783,7 @@ test('docker resources appear in the OpenAPI schema', async () => {
   assert.ok(schema.body.paths['/api/plugins/docker/containers/']);
   // agent proxy actions are documented when the docker plugin is loaded
   assert.ok(schema.body.paths['/api/plugins/docker/images/{id}/force_pull/']);
-  assert.ok(schema.body.paths['/api/plugins/docker/containers/{id}/logs/']);
+  assert.ok(schema.body.paths['/api/plugins/docker/containers/{id}/logs/stream/']);
   assert.ok(schema.body.paths['/api/plugins/docker/containers/{id}/exec/']);
   // host create response exposes its one-time agent token
   assert.ok(schema.body.components.schemas.DockerHost.properties.token);

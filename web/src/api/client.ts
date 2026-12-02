@@ -89,6 +89,21 @@ export const api = {
       ids.map((id) => ({ id })),
     ),
   schema: () => request<OpenApiDoc>('GET', '/api/schema/'),
+  /** Raw GET for a chunked/streamed response (e.g. live logs) — bypasses JSON parsing. */
+  stream: async (path: string, signal?: AbortSignal): Promise<Response> => {
+    const res = await fetch(withBase(path), { headers: authHeader(), signal });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      let detail: unknown = text || `Server error (${res.status})`;
+      try {
+        detail = (JSON.parse(text) as { detail?: unknown }).detail ?? detail;
+      } catch {
+        // not JSON — keep the raw text as the detail
+      }
+      throw new ApiError(res.status, detail);
+    }
+    return res;
+  },
 };
 
 export interface OpenApiDoc {

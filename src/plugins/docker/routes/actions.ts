@@ -91,9 +91,11 @@ export const actionRoutes: PluginRoute[] = [
     },
   },
   {
-    // GET /api/plugins/docker/containers/{id}/logs/
+    // GET /api/plugins/docker/containers/{id}/logs/stream/ — live `docker logs --follow`,
+    // relayed from the agent as a never-ending chunked response (already frame-decoded on
+    // its side).
     method: 'GET',
-    path: '/api/plugins/docker/containers/{id}/logs/',
+    path: '/api/plugins/docker/containers/{id}/logs/stream/',
     handler: async ({ db, params }) => {
       const repo = new Repository<Row>(db, getTable(T.container)!);
       const container = await repo.retrieve(Number(params.id));
@@ -103,15 +105,23 @@ export const actionRoutes: PluginRoute[] = [
       if (!agent) return notFound;
       try {
         const resp = await agentFetch(
-          `${agent.endpoint}/api/engine/containers/${cid}/logs`,
+          `${agent.endpoint}/api/engine/containers/${cid}/logs/stream`,
           {},
           agent.ca,
         );
-        const text = await resp.text();
-        if (!resp.ok) return { status: 502, body: text };
-        return { status: 200, body: text };
+        if (!resp.ok || !resp.body) {
+          const text = await resp.text().catch(() => '');
+          return resp.status === 404 ? notFound : badGateway(text);
+        }
+        return {
+          status: 200,
+          stream: {
+            data: Readable.fromWeb(resp.body as WebReadableStream<Uint8Array>),
+            contentType: resp.headers.get('content-type') ?? 'text/plain; charset=utf-8',
+          },
+        };
       } catch (err) {
-        return { status: 502, body: err instanceof Error ? err.message : String(err) };
+        return badGateway(err instanceof Error ? err.message : String(err));
       }
     },
   },

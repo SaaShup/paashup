@@ -24,6 +24,8 @@ export interface DetailConfig {
   script?: boolean;
   /** Show Backup/Restore buttons in the header (Docker volume). */
   volumeActions?: boolean;
+  /** Show a "Files" tab (directory browser + live disk usage) in the header (Docker volume). */
+  volumeFiles?: boolean;
 }
 
 const byFk = (param: string) => async (endpoint: string, id: number) =>
@@ -150,6 +152,8 @@ export const DETAIL: Record<string, DetailConfig> = {
   },
   plugin_docker_volume: {
     volumeActions: true,
+    volumeFiles: true,
+    hide: ['empty'],
     sections: [
       {
         title: 'Backups',

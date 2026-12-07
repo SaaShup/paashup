@@ -14,6 +14,7 @@ import KeyValueEditor from '../components/KeyValueEditor.vue';
 import SshKeyDeployments from '../components/SshKeyDeployments.vue';
 import BackupVolumeForm from '../components/BackupVolumeForm.vue';
 import RestoreVolumeForm from '../components/RestoreVolumeForm.vue';
+import VolumeFiles from '../components/VolumeFiles.vue';
 import OpenStackConsole from '../components/OpenStackConsole.vue';
 import ContainerTerminal from '../components/ContainerTerminal.vue';
 import { fromPairs, toPairs, type Pair } from '../keyValue.js';
@@ -65,7 +66,7 @@ const rebootMenuEl = ref<HTMLElement | null>(null);
 const statusRebooting = ref(false);
 
 // ---- tab: Details (properties + collections) / Console / SSH, shown only for an OpenStack VM ----
-type DetailTab = 'details' | 'console' | 'ssh';
+type DetailTab = 'details' | 'console' | 'ssh' | 'files';
 const tab = ref<DetailTab>('details');
 // Gates the SSH terminal's "connect" button; the VM needs a primary IP to be reachable.
 // paashup's own SSH key (serviceAccount.ts) still needs to be deployed to it for a session
@@ -802,7 +803,11 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
     <p v-if="loading" class="muted">Loading…</p>
 
     <nav
-      v-if="(vmServer || resource?.table === 'virtualization_virtual_machine') && obj && !loading"
+      v-if="
+        (vmServer || resource?.table === 'virtualization_virtual_machine' || config?.volumeFiles) &&
+        obj &&
+        !loading
+      "
       class="tabs"
       role="tablist"
     >
@@ -834,6 +839,16 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
         @click="tab = 'ssh'"
       >
         SSH
+      </button>
+      <button
+        v-if="config?.volumeFiles"
+        role="tab"
+        class="tab"
+        :class="{ active: tab === 'files' }"
+        :aria-selected="tab === 'files'"
+        @click="tab = 'files'"
+      >
+        Files
       </button>
     </nav>
 
@@ -1108,6 +1123,12 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
         :active="tab === 'ssh'"
         default-command=""
         empty-message="No primary IP set on this VM — the SSH terminal is unavailable."
+      />
+      <VolumeFiles
+        v-if="config?.volumeFiles"
+        v-show="tab === 'files'"
+        :volume="obj"
+        :active="tab === 'files'"
       />
     </template>
 

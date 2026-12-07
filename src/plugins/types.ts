@@ -91,6 +91,7 @@ export interface PluginRouteResult {
     readonly data: NodeJS.ReadableStream;
     readonly contentType?: string;
     readonly contentLength?: number;
+    readonly headers?: Record<string, string>;
   };
 }
 

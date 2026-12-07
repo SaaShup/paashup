@@ -10,7 +10,7 @@ const UNITS: Record<string, Record<string, Unit>> = {
   // in CPU cores; 0 means unlimited (see UNLIMITED_ZERO below), not a literal zero quantity.
   plugin_docker_container: { memory_limit: 'B', cpu_limit: 'vCPU' },
   // max_size is in MiB (binary), unlike the decimal MB/GB used elsewhere; 0 means unlimited.
-  plugin_docker_volume: { max_size: 'MiB' },
+  plugin_docker_volume: { max_size: 'MiB', usage_bytes: 'B' },
 };
 
 /** Fields where 0 means "no limit" rather than a literal zero quantity. */
@@ -21,7 +21,7 @@ const UNLIMITED_ZERO = new Set([
 ]);
 
 /** Bytes as the largest unit that keeps the number readable: "512 MB", "1.5 GB". */
-function bytesToHuman(n: number): string {
+export function bytesToHuman(n: number): string {
   const steps = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
   while (n >= 1024 && i < steps.length - 1) {
@@ -37,7 +37,7 @@ const LABELS: Record<string, Record<string, string>> = {
   // it's paashup's own public URL (used by the agent to reach back), not NetBox's
   plugin_docker_host: { netbox_base_url: 'paashup URL' },
   plugin_docker_image: { used_by: 'Used by' },
-  plugin_docker_volume: { used_by: 'Used by' },
+  plugin_docker_volume: { used_by: 'Used by', usage_bytes: 'Size', empty: 'Empty' },
   plugin_docker_network: { used_by: 'Used by' },
   extras_journalentry: {
     assigned_object_type: 'source',
@@ -179,6 +179,9 @@ const PILLS: Record<string, Record<string, Record<string, Omit<Pill, 'label'>>>>
   },
   plugin_docker_network: {
     state: { creating: BUSY, created: OK },
+  },
+  plugin_docker_volume: {
+    empty: { empty: MUTED, not_empty: INFO },
   },
 };
 

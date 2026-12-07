@@ -21,6 +21,7 @@ import {
   CONTAINER_HEALTHCHECK_MIGRATION,
   VOLUME_BACKUP_MIGRATION,
   VOLUME_BACKUP_NAME_MIGRATION,
+  VOLUME_USAGE_BYTES_MIGRATION,
 } from './migrations.js';
 import { readRoutes } from './routes/crud.js';
 import { containerWriteRoutes } from './routes/containers.js';
@@ -76,6 +77,7 @@ const dockerPlugin: Plugin = {
     CONTAINER_HEALTHCHECK_MIGRATION,
     VOLUME_BACKUP_MIGRATION,
     VOLUME_BACKUP_NAME_MIGRATION,
+    VOLUME_USAGE_BYTES_MIGRATION,
   ],
   routes: [
     // GET list/detail overrides that embed the source's nested arrays.

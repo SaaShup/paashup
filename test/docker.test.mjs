@@ -90,6 +90,7 @@ test('plugin loads and registers its migration once', async () => {
       'plugin:docker:0010_container_healthcheck',
       'plugin:docker:0011_volume_backup',
       'plugin:docker:0012_volume_backup_name',
+      'plugin:docker:0013_volume_usage_bytes',
     ],
   );
 });

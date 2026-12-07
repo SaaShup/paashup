@@ -640,3 +640,16 @@ export const VOLUME_BACKUP_NAME_MIGRATION: PluginMigration = {
   sqlite: volumeBackupNameSqlite,
   mariadb: volumeBackupNameMariadb,
 };
+
+const volumeUsageBytesSqlite = `
+ALTER TABLE plugin_docker_volume ADD COLUMN usage_bytes INTEGER
+`;
+const volumeUsageBytesMariadb = `
+ALTER TABLE plugin_docker_volume ADD COLUMN usage_bytes BIGINT NULL
+`;
+
+export const VOLUME_USAGE_BYTES_MIGRATION: PluginMigration = {
+  version: '0013_volume_usage_bytes',
+  sqlite: volumeUsageBytesSqlite,
+  mariadb: volumeUsageBytesMariadb,
+};

@@ -437,6 +437,15 @@ const volumeMeta: TableMeta = {
       formDefault: 'local',
     },
     {
+      name: 'usage_bytes',
+      column: 'usage_bytes',
+      tsKind: 'number',
+      nullable: true,
+      writable: true,
+      required: false,
+      formReadOnly: true,
+    },
+    {
       name: 'state',
       column: 'state',
       tsKind: 'string',

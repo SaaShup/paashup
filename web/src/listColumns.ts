@@ -17,7 +17,7 @@ export const PREFERRED_COLUMNS: Record<string, string[]> = {
   virtualization_init_script: ['name', 'description', 'created'],
   extras_journalentry: ['created', 'kind', 'assigned_object_type', 'assigned_object', 'comments'],
   plugin_docker_image: ['version', 'size', 'used_by'],
-  plugin_docker_volume: ['driver', 'max_size', 'used_by'],
+  plugin_docker_volume: ['driver', 'max_size', 'empty', 'used_by'],
   plugin_docker_network: ['driver', 'subnet', 'used_by'],
   plugin_docker_container: ['state', 'health_status', 'status', 'operation'],
 };
@@ -34,7 +34,7 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
   plugin_docker_host: ['id', 'name'],
   plugin_docker_registry: ['id', 'name'],
   plugin_docker_image: ['id', 'name', 'ImageID', 'containers'], // `containers` duplicates `used_by`
-  plugin_docker_volume: ['id', 'name'],
+  plugin_docker_volume: ['id', 'name', 'usage_bytes'],
   // `network_settings` is child-table data (only useful on the detail page); `last_updated`
   // and `network_settings` crowd out more useful columns under the 8-column cap, so only
   // `created` of the three timestamp/derived columns stays.

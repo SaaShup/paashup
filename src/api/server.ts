@@ -257,6 +257,7 @@ function sendResult(res: http.ServerResponse, result: PluginRouteResult): void {
   if (result.stream) {
     const headers: Record<string, string> = {
       'Content-Type': result.stream.contentType ?? 'application/octet-stream',
+      ...result.stream.headers,
     };
     if (result.stream.contentLength != null)
       headers['Content-Length'] = String(result.stream.contentLength);

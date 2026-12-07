@@ -20,10 +20,19 @@ import { registerRelay, takeRelay } from '../relay.js';
 type Row = Record<string, unknown>;
 
 const notFound: PluginRouteResult = { status: 404, body: { detail: 'Not found' } };
-const badGateway = (payload: unknown): PluginRouteResult => ({
-  status: 502,
-  body: { success: false, payload },
-});
+
+const badGateway = (payload: unknown): PluginRouteResult => {
+  let detail = payload;
+  if (typeof payload === 'string') {
+    try {
+      const parsed = JSON.parse(payload) as { message?: unknown };
+      if (typeof parsed.message === 'string') detail = parsed.message;
+    } catch {
+      // not JSON — keep the raw text as detail
+    }
+  }
+  return { status: 502, body: { success: false, payload, detail } };
+};
 
 /**
  * fetch() against the agent, with URL-embedded credentials turned into Basic auth. An https
@@ -353,6 +362,91 @@ export const actionRoutes: PluginRoute[] = [
         const listing = text ? JSON.parse(text) : null;
         const empty = Array.isArray(listing?.entries) && listing.entries.length === 0;
         return { status: 200, body: { empty } };
+      } catch (err) {
+        return badGateway(err instanceof Error ? err.message : String(err));
+      }
+    },
+  },
+  {
+    // GET /api/plugins/docker/volumes/{id}/files/?path=... — the volume detail page's
+    // "Files" tab: a live directory/file listing plus the volume's current disk usage.
+    method: 'GET',
+    path: '/api/plugins/docker/volumes/{id}/files/',
+    handler: async ({ db, params, query }) => {
+      const repo = new Repository<Row>(db, getTable(T.volume)!);
+      const volume = await repo.retrieve(Number(params.id));
+      if (!volume) return notFound;
+      const agent = await hostAgent(db, (volume as Row).host);
+      if (!agent) return notFound;
+      const name = (volume as Row).name as string;
+      const requestedPath = query.get('path') ?? '';
+      try {
+        const [listResp, browseResp] = await Promise.all([
+          agentFetch(`${agent.endpoint}/api/volumes`, {}, agent.ca),
+          agentFetch(
+            `${agent.endpoint}/api/volumes/${encodeURIComponent(name)}/browse?path=${encodeURIComponent(requestedPath)}`,
+            {},
+            agent.ca,
+          ),
+        ]);
+        const browseText = await browseResp.text();
+        if (!browseResp.ok) return badGateway(browseText);
+        const listing = browseText ? JSON.parse(browseText) : null;
+        let usageBytes: number | null = null;
+        let maxSize: number | null = null;
+        if (listResp.ok) {
+          const listText = await listResp.text();
+          const parsed = listText ? (JSON.parse(listText) as { Volumes?: Row[] }) : null;
+          const found = parsed?.Volumes?.find((v) => v.Name === name);
+          const raw = (found?.usage_bytes ?? (found?.UsageData as Row | undefined)?.Size) as
+            number | undefined;
+          if (typeof raw === 'number' && raw >= 0) usageBytes = raw;
+          if (typeof found?.max_size === 'number') maxSize = found.max_size;
+        }
+        return {
+          status: 200,
+          body: { ...listing, path: requestedPath, usage_bytes: usageBytes, max_size: maxSize },
+        };
+      } catch (err) {
+        return badGateway(err instanceof Error ? err.message : String(err));
+      }
+    },
+  },
+  {
+    // GET /api/plugins/docker/volumes/{id}/file/?path=... — download a single file from the
+    // volume
+    method: 'GET',
+    path: '/api/plugins/docker/volumes/{id}/file/',
+    handler: async ({ db, params, query }) => {
+      const repo = new Repository<Row>(db, getTable(T.volume)!);
+      const volume = await repo.retrieve(Number(params.id));
+      if (!volume) return notFound;
+      const agent = await hostAgent(db, (volume as Row).host);
+      if (!agent) return notFound;
+      const name = (volume as Row).name as string;
+      const requestedPath = query.get('path') ?? '';
+      if (!requestedPath) return { status: 400, body: { detail: 'path is required' } };
+      try {
+        const resp = await agentFetch(
+          `${agent.endpoint}/api/volumes/${encodeURIComponent(name)}/file?path=${encodeURIComponent(requestedPath)}`,
+          {},
+          agent.ca,
+        );
+        if (!resp.ok || !resp.body) {
+          const text = await resp.text().catch(() => '');
+          return badGateway(text);
+        }
+        const contentLength = resp.headers.get('content-length');
+        const disposition = resp.headers.get('content-disposition');
+        return {
+          status: 200,
+          stream: {
+            data: Readable.fromWeb(resp.body as WebReadableStream<Uint8Array>),
+            contentType: resp.headers.get('content-type') ?? undefined,
+            contentLength: contentLength ? Number(contentLength) : undefined,
+            headers: disposition ? { 'Content-Disposition': disposition } : undefined,
+          },
+        };
       } catch (err) {
         return badGateway(err instanceof Error ? err.message : String(err));
       }

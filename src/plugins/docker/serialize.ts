@@ -204,6 +204,13 @@ export async function serializeVolume(db: Db, row: Row): Promise<Obj> {
   }));
   // Containers mounting this volume — shown as "Used by" in the list.
   base.used_by = await containersByVolume(db, ser, Number(row.id));
+
+  const usage = row.usage_bytes == null ? NaN : Number(row.usage_bytes);
+  base.empty = Number.isFinite(usage)
+    ? usage === 0
+      ? { value: 'empty', label: 'Empty' }
+      : { value: 'not_empty', label: 'Not empty' }
+    : null;
   return base;
 }
 

@@ -130,6 +130,7 @@ export interface TableMeta {
   readonly counts: readonly CountSpec[];
   /** Content-type string for polymorphic links/tagging (e.g. "dcim.device"). */
   readonly objectType: string;
+  readonly objectTypeAliases?: readonly string[];
   /** Whether the API endpoint is read-only (no create/update/delete). */
   readonly readOnly: boolean;
 }

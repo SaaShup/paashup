@@ -82,6 +82,7 @@ before(async () => {
   db = new SqliteDb(DB_FILE);
   db.exec(readFileSync(join(ROOT, 'datamodel', 'sql', 'schema.sqlite.sql'), 'utf8'));
   db.exec(readFileSync(join(ROOT, 'migrations', '0008_journalentry.sqlite.sql'), 'utf8'));
+  db.exec(readFileSync(join(ROOT, 'migrations', '0021_journal_name_snapshot.sqlite.sql'), 'utf8'));
   await loadPlugins(db, [openstackPlugin]);
   apiServer = createApiServer({ db, realtime: true });
   await new Promise((r) => apiServer.listen(0, '127.0.0.1', r));

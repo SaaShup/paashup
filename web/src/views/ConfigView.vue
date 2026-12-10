@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { useUiStore } from '../stores/ui.js';
 import { ApiError } from '../api/client.js';
+import { canWrite } from '../auth/oidc.js';
 
 const ui = useUiStore();
 const tab = ref<'settings'>('settings');
@@ -142,6 +143,7 @@ async function save() {
         >
           <div class="row">
             <span
+              v-if="canWrite"
               class="drag-handle"
               draggable="true"
               aria-label="Drag to reorder"
@@ -151,7 +153,7 @@ async function save() {
               >⠿</span
             >
             <label class="check">
-              <input v-model="row.visible" type="checkbox" @change="edited" />
+              <input v-model="row.visible" type="checkbox" :disabled="!canWrite" @change="edited" />
               {{ row.label }}
             </label>
           </div>
@@ -162,7 +164,7 @@ async function save() {
             class="row sub"
             :class="{ muted: !row.visible }"
           >
-            <input v-model="g.visible" type="checkbox" @change="edited" />
+            <input v-model="g.visible" type="checkbox" :disabled="!canWrite" @change="edited" />
             {{ g.label }}
           </label>
         </div>
@@ -177,7 +179,7 @@ async function save() {
         ></div>
       </div>
 
-      <button class="btn" type="button" :disabled="saving" @click="save">
+      <button v-if="canWrite" class="btn" type="button" :disabled="saving" @click="save">
         {{ saving ? 'Saving…' : 'Save' }}
       </button>
     </div>

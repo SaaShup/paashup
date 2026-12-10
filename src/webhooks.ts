@@ -450,7 +450,7 @@ function matches(wh: Webhook, meta: TableMeta, event: string): boolean {
   );
 }
 
-interface DeliveryResult {
+export interface DeliveryResult {
   success: boolean;
   status: number | null;
   attempts: number;
@@ -621,10 +621,10 @@ export async function dispatchWebhooks(
   id: number | string,
   data?: unknown,
   ctx?: WebhookEventContext,
-): Promise<void> {
+): Promise<DeliveryResult[]> {
   if (meta.table === WEBHOOK_TABLE) cache = null; // config changed → reload next time
   cache ??= await loadCache(db);
-  if (!cache.length) return;
+  if (!cache.length) return [];
 
   // A delete carries no post-state, but NetBox's payload `data` is the object's
   // last known state — fall back to the prechange snapshot so `{{ data.* }}`,
@@ -634,7 +634,7 @@ export async function dispatchWebhooks(
   const targets = cache.filter(
     (wh) => matches(wh, meta, event) && evalConditions(wh.conditions, obj),
   );
-  if (!targets.length) return;
+  if (!targets.length) return [];
 
   const timestamp = new Date().toISOString();
   // Template/render context (NetBox-compatible keys).
@@ -656,7 +656,7 @@ export async function dispatchWebhooks(
     data: effectiveData,
   });
 
-  await Promise.all(
+  return Promise.all(
     targets.map(async (wh) => {
       const body = wh.bodyTemplate ? renderTemplate(wh.bodyTemplate, tctx) : defaultPayload;
       const r = await deliver(db, wh, body, tctx);
@@ -665,6 +665,7 @@ export async function dispatchWebhooks(
           `[webhook] "${wh.name}" -> ${r.redacted} failed after ${r.attempts}: ${r.error}`,
         );
       }
+      return r;
     }),
   );
 }

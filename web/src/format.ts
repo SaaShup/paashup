@@ -42,6 +42,7 @@ const LABELS: Record<string, Record<string, string>> = {
   extras_journalentry: {
     assigned_object_type: 'source',
     assigned_object: 'object',
+    assigned_object_name: 'object',
     kind: 'severity',
     comments: 'details',
     created: 'timestamp',
@@ -61,7 +62,16 @@ const VALUE_LABELS: Record<string, Record<string, Record<string, string>>> = {
       'plugins.dockernetwork': 'Docker Network',
       'plugins.dockerregistry': 'Docker Registry',
       'plugins.dockervmsshkey': 'Docker VM SSH Key',
+      'netbox_docker_plugin.host': 'Docker Host',
+      'netbox_docker_plugin.container': 'Docker Container',
+      'netbox_docker_plugin.image': 'Docker Image',
+      'netbox_docker_plugin.volume': 'Docker Volume',
+      'netbox_docker_plugin.volumebackup': 'Docker Volume Backup',
+      'netbox_docker_plugin.network': 'Docker Network',
+      'netbox_docker_plugin.registry': 'Docker Registry',
+      'netbox_docker_plugin.vmsshkey': 'Docker VM SSH Key',
     },
+    kind: { info: 'Info', success: 'Success', warning: 'Warning', danger: 'Danger' },
   },
 };
 
@@ -93,6 +103,18 @@ export function formatUnit(
   if (unit === 'MB') return n >= 1024 ? `${tidy(n / 1024)} GB` : `${tidy(n)} MB`;
   if (unit === 'MiB') return n >= 1024 ? `${tidy(n / 1024)} GiB` : `${tidy(n)} MiB`;
   return `${tidy(n)} ${unit}`;
+}
+
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/;
+
+/** An ISO timestamp ("2026-12-07T08:55:29.733Z") as a short local string, for list columns
+ *  where the raw ISO string (with its milliseconds) is needlessly wide. Null for anything
+ *  else, so callers fall back to showing the raw value. */
+export function formatTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string' || !ISO_TIMESTAMP.test(value)) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 /** The label of a field in a detail page. */

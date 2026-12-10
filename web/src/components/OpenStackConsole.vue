@@ -14,6 +14,9 @@ const props = defineProps<{
   vmId: number | null;
   /** Whether the panel is currently shown (drives lazy connect). */
   active: boolean;
+  /** A read-only session's token can't drive this console either (keyboard/mouse input
+   *  reaches the VM) — when set, the pane never connects and shows a message instead. */
+  readOnly?: boolean;
 }>();
 
 type Status = 'idle' | 'connecting' | 'open' | 'error';
@@ -24,7 +27,7 @@ const error = ref('');
 const consoleUrl = ref('');
 const fullscreen = ref(false);
 
-const canConnect = computed(() => props.vmId != null);
+const canConnect = computed(() => !props.readOnly && props.vmId != null);
 const statusText = computed(() => {
   switch (status.value) {
     case 'connecting':
@@ -39,7 +42,7 @@ const statusText = computed(() => {
 });
 
 async function connect() {
-  if (props.vmId == null) return;
+  if (props.readOnly || props.vmId == null) return;
   status.value = 'connecting';
   error.value = '';
   consoleUrl.value = '';
@@ -92,15 +95,20 @@ document.addEventListener('fullscreenchange', onFullscreenChange);
       </button>
     </h4>
     <p class="muted hint">This is the VM's own screen — log in with its OS credentials.</p>
-    <p v-if="status === 'error'" class="error">{{ error }}</p>
-    <iframe
-      v-if="consoleUrl"
-      class="pane"
-      :src="consoleUrl"
-      title="VM console"
-      allow="fullscreen"
-    />
-    <div v-else class="pane placeholder" />
+    <p v-if="readOnly" class="empty">
+      You're connected in read-only mode — the recovery console is unavailable.
+    </p>
+    <template v-else>
+      <p v-if="status === 'error'" class="error">{{ error }}</p>
+      <iframe
+        v-if="consoleUrl"
+        class="pane"
+        :src="consoleUrl"
+        title="VM console"
+        allow="fullscreen"
+      />
+      <div v-else class="pane placeholder" />
+    </template>
   </section>
 </template>
 
@@ -154,6 +162,10 @@ h4 {
 }
 .error {
   color: var(--danger);
+  margin: 0 0 10px;
+}
+.empty {
+  color: var(--muted);
   margin: 0 0 10px;
 }
 .pane {

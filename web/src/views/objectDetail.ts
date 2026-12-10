@@ -26,6 +26,8 @@ export interface DetailConfig {
   volumeActions?: boolean;
   /** Show a "Files" tab (directory browser + live disk usage) in the header (Docker volume). */
   volumeFiles?: boolean;
+  journal?: boolean;
+  journalObjectTypes?: string[];
 }
 
 const byFk = (param: string) => async (endpoint: string, id: number) =>
@@ -153,6 +155,8 @@ export const DETAIL: Record<string, DetailConfig> = {
   plugin_docker_volume: {
     volumeActions: true,
     volumeFiles: true,
+    journal: true,
+    journalObjectTypes: ['plugins.dockervolume', 'netbox_docker_plugin.volume'],
     hide: ['empty'],
     sections: [
       {

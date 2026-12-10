@@ -31,6 +31,10 @@ const props = withDefaults(
      *  so Docker gets a picker of likely candidates; omitted entirely for SSH, which always
      *  opens the account's own login shell — there's nothing to pick. */
     commandOptions?: string[];
+    /** A read-only session's token can't carry a shell session either (it's effectively a
+     *  write, even though it isn't a REST call) — when set, the pane never connects and shows
+     *  this message instead. */
+    readOnly?: boolean;
   }>(),
   { defaultCommand: 'sh' },
 );
@@ -68,7 +72,9 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 let observer: ResizeObserver | null = null;
 
-const canConnect = computed(() => !!props.wsPath && !!props.containerId && hasXterm());
+const canConnect = computed(
+  () => !props.readOnly && !!props.wsPath && !!props.containerId && hasXterm(),
+);
 const statusText = computed(() => {
   switch (status.value) {
     case 'connecting':
@@ -173,7 +179,7 @@ function disconnect() {
 }
 
 function connect() {
-  if (!props.wsPath || !props.containerId) return;
+  if (props.readOnly || !props.wsPath || !props.containerId) return;
   ensureTerminal();
   if (!term) return;
   disconnect();
@@ -266,13 +272,16 @@ onUnmounted(() => {
         {{ fullscreen ? '⤡ Exit' : '⤢' }}
       </button>
     </h4>
-    <p v-if="!containerId" class="empty">
+    <p v-if="readOnly" class="empty">
+      You're connected in read-only mode — the terminal is unavailable.
+    </p>
+    <p v-else-if="!containerId" class="empty">
       {{ emptyMessage ?? 'Not created on the host yet (no container ID) — the terminal is unavailable.' }}
     </p>
     <p v-else-if="xtermMissing" class="error">
       The terminal library (xterm.js) could not be loaded from the CDN.
     </p>
-    <div v-show="containerId && !xtermMissing" ref="pane" class="pane" data-testid="terminal" />
+    <div v-show="containerId && !xtermMissing && !readOnly" ref="pane" class="pane" data-testid="terminal" />
     <p v-if="notice && status === 'closed'" class="notice">{{ notice }}</p>
   </section>
 </template>

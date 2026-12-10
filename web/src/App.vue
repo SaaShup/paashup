@@ -12,6 +12,7 @@ import {
   currentUsername,
   isAuthenticated,
   authTick,
+  canWrite,
   login,
   logout,
 } from './auth/oidc.js';
@@ -48,6 +49,13 @@ const ready = ref(false);
 // Mobile: the sidebar is an off-canvas drawer. Close it whenever the active
 // view / resource / plugin page changes (i.e. after the user picks something).
 const sidebarOpen = ref(false);
+
+// Dismissible for the current session only — reset on sign-out so a later read-only
+// sign-in (possibly a different, still-restricted account) shows the banner again.
+const readonlyBarDismissed = ref(false);
+watch(authed, (v) => {
+  if (!v) readonlyBarDismissed.value = false;
+});
 watch(
   () => `${ui.view}:${ui.selected?.table ?? ''}:${ui.pluginPage?.url ?? ''}`,
   () => {
@@ -124,6 +132,17 @@ onMounted(async () => {
       </div>
       <StatusBadge class="live" />
     </header>
+    <div v-if="authed && !canWrite && !readonlyBarDismissed" class="readonly-bar">
+      <span>You are connected in read-only mode, ask your administrator to grant you write access.</span>
+      <button
+        class="readonly-bar-close"
+        type="button"
+        aria-label="Dismiss"
+        @click="readonlyBarDismissed = true"
+      >
+        &times;
+      </button>
+    </div>
     <div class="body">
       <div class="sidebar-host" :class="{ open: sidebarOpen }"><Sidebar /></div>
       <div v-if="sidebarOpen" class="scrim" @click="sidebarOpen = false" />
@@ -167,6 +186,34 @@ onMounted(async () => {
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   color: var(--text);
+}
+.readonly-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 7px 20px;
+  text-align: center;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--warn-soft-fg);
+  background: var(--warn-soft-bg);
+  border-bottom: 1px solid var(--border);
+}
+.readonly-bar-close {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+  opacity: 0.75;
+}
+.readonly-bar-close:hover {
+  opacity: 1;
 }
 .brand {
   font-weight: 750;

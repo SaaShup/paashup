@@ -6,9 +6,11 @@ import RouteLink from '../components/RouteLink.vue';
 import ObjectTable from '../components/ObjectTable.vue';
 import ObjectForm from '../components/ObjectForm.vue';
 import { api, type Obj } from '../api/client.js';
+import { canWrite } from '../auth/oidc.js';
 import { confirmDialog, confirmDialogChecked } from '../composables/confirm.js';
 import { scalarText } from './containerDetail.js';
-import { fieldLabel, formatUnit, maskSecret, pillFor } from '../format.js';
+import { fieldLabel, formatUnit, maskSecret, pillFor, valueLabel } from '../format.js';
+import type { FilterOptions } from '../api/columnFilters.js';
 import StatusPill from '../components/StatusPill.vue';
 import KeyValueEditor from '../components/KeyValueEditor.vue';
 import SshKeyDeployments from '../components/SshKeyDeployments.vue';
@@ -22,15 +24,32 @@ import { useConnectionStore } from '../stores/connection.js';
 import { isValidDefault, setDefault } from '../initScript.js';
 import { briefTarget, DETAIL, LINKABLE_TABLES, type RelatedSection } from './objectDetail.js';
 import { flavorGroups, type Flavor } from '../flavors.js';
+import { PREFERRED_COLUMNS, HIDDEN_COLUMNS, EXPANDABLE_COLUMNS } from '../listColumns.js';
+
+const VM_PREFERRED = [
+  'status',
+  'cluster',
+  'virtual_machine_type',
+  'image',
+  'primary_ip4',
+  'vcpus',
+  'memory',
+];
 
 const ui = useUiStore();
 const connection = useConnectionStore();
 const resource = computed(() => ui.selected);
 const config = computed(() => (resource.value ? DETAIL[resource.value.table] : undefined));
 
+const JOURNAL_TABLE = 'extras_journalentry';
+
 const obj = ref<Obj | null>(null);
 const lists = ref<Record<string, Obj[]>>({});
 const regionStatus = ref<Obj[]>([]);
+const journal = ref<Obj[]>([]);
+const journalFilters = ref<Record<string, string>>({});
+const journalFilterOptions = ref<FilterOptions>({});
+const journalResource = computed(() => ui.resources.find((r) => r.table === JOURNAL_TABLE));
 const loading = ref(false);
 const error = ref('');
 const editing = ref(false);
@@ -66,7 +85,7 @@ const rebootMenuEl = ref<HTMLElement | null>(null);
 const statusRebooting = ref(false);
 
 // ---- tab: Details (properties + collections) / Console / SSH, shown only for an OpenStack VM ----
-type DetailTab = 'details' | 'console' | 'ssh' | 'files';
+type DetailTab = 'details' | 'console' | 'ssh' | 'files' | 'journal';
 const tab = ref<DetailTab>('details');
 // Gates the SSH terminal's "connect" button; the VM needs a primary IP to be reachable.
 // paashup's own SSH key (serviceAccount.ts) still needs to be deployed to it for a session
@@ -141,6 +160,56 @@ function linkTo(table: string) {
     LINKABLE_TABLES.has(table) ? { view: 'detail', table, id: (row as { id: number }).id } : null;
 }
 
+async function loadJournal(): Promise<void> {
+  const r = journalResource.value;
+  const types = config.value?.journalObjectTypes;
+  const id = ui.detailId;
+  if (!r || !types || id == null) return;
+  const page = await api.list(r.endpoint, {
+    assigned_object_type__in: types.join(','),
+    assigned_object_id: String(id),
+    ordering: '-id',
+    limit: 50,
+    ...journalFilters.value,
+  });
+  journal.value = page.results;
+}
+
+const kindValue = (v: unknown): string =>
+  v && typeof v === 'object' ? String((v as { value?: unknown }).value ?? '') : String(v ?? '');
+
+async function loadJournalFilterOptions(): Promise<void> {
+  const r = journalResource.value;
+  const types = config.value?.journalObjectTypes;
+  const id = ui.detailId;
+  if (!r || !types || id == null) return;
+  const page = await api.list(r.endpoint, {
+    assigned_object_type__in: types.join(','),
+    assigned_object_id: String(id),
+    limit: 500,
+  });
+  const kinds = new Map<string, string>();
+  const names = new Map<string, string>();
+  for (const row of page.results) {
+    const k = kindValue((row as Obj).kind);
+    if (k) kinds.set(k, valueLabel(JOURNAL_TABLE, 'kind', k) ?? k);
+    const n = (row as Obj).assigned_object_name;
+    if (typeof n === 'string' && n) names.set(n, n);
+  }
+  journalFilterOptions.value = {
+    kind: [...kinds].map(([value, label]) => ({ value, label })),
+    assigned_object_name: [...names].map(([value, label]) => ({ value, label })),
+  };
+}
+
+function setJournalFilter(payload: { field: string; value: string }): void {
+  const next = { ...journalFilters.value };
+  if (payload.value) next[payload.field] = payload.value;
+  else delete next[payload.field];
+  journalFilters.value = next;
+  void loadJournal();
+}
+
 /** Load the object and its related lists. `quiet` refreshes them in place (live updates). */
 async function load(quiet = false): Promise<void> {
   const r = resource.value;
@@ -164,6 +233,7 @@ async function load(quiet = false): Promise<void> {
       statusResizing.value = false;
       statusReinstalling.value = false;
       statusSnapshotting.value = false;
+      journalFilters.value = {};
     }
     await Promise.all([
       ...sections.value.map(async (s) => {
@@ -177,6 +247,8 @@ async function load(quiet = false): Promise<void> {
         }
       }),
       config.value?.regionStatus ? loadRegionStatus(r.endpoint, id) : Promise.resolve(),
+      config.value?.journal ? loadJournal() : Promise.resolve(),
+      config.value?.journal ? loadJournalFilterOptions() : Promise.resolve(),
     ]);
   } catch (e) {
     error.value = String(e);
@@ -734,13 +806,26 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
       <RouteLink v-if="backTo" class="btn btn-ghost" :to="backTo" back>‹ Back</RouteLink>
       <h2>{{ title || resource.label }}</h2>
       <span class="spacer" />
-      <button v-if="config?.refresh" class="btn btn-ok" :disabled="refreshing" @click="refresh">
+      <button
+        v-if="config?.refresh && resource.writable"
+        class="btn btn-ok"
+        :disabled="refreshing"
+        @click="refresh"
+      >
         {{ refreshing ? 'Refreshing…' : 'Refresh' }}
       </button>
-      <button v-if="config?.volumeActions && obj" class="btn" @click="backupSource = obj">
+      <button
+        v-if="config?.volumeActions && obj && resource.writable"
+        class="btn"
+        @click="backupSource = obj"
+      >
         Backup
       </button>
-      <button v-if="config?.volumeActions && obj" class="btn" @click="restoreSource = obj">
+      <button
+        v-if="config?.volumeActions && obj && resource.writable"
+        class="btn"
+        @click="restoreSource = obj"
+      >
         Restore
       </button>
       <button v-if="resource.writable && resource.model" class="btn" @click="editing = true">
@@ -804,7 +889,10 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
 
     <nav
       v-if="
-        (vmServer || resource?.table === 'virtualization_virtual_machine' || config?.volumeFiles) &&
+        (vmServer ||
+          resource?.table === 'virtualization_virtual_machine' ||
+          config?.volumeFiles ||
+          config?.journal) &&
         obj &&
         !loading
       "
@@ -849,6 +937,16 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
         @click="tab = 'files'"
       >
         Files
+      </button>
+      <button
+        v-if="config?.journal"
+        role="tab"
+        class="tab"
+        :class="{ active: tab === 'journal' }"
+        :aria-selected="tab === 'journal'"
+        @click="tab = 'journal'"
+      >
+        Journal
       </button>
     </nav>
 
@@ -1094,17 +1192,11 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
               :link-to="linkTo(s.table)"
               :preferred="
                 s.table === 'virtualization_virtual_machine'
-                  ? [
-                      'status',
-                      'cluster',
-                      'virtual_machine_type',
-                      'image',
-                      'primary_ip4',
-                      'vcpus',
-                      'memory',
-                    ]
-                  : undefined
+                  ? VM_PREFERRED
+                  : PREFERRED_COLUMNS[s.table]
               "
+              :hidden="HIDDEN_COLUMNS[s.table]"
+              :expandable="EXPANDABLE_COLUMNS[s.table]"
             />
           </div>
         </section>
@@ -1114,6 +1206,7 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
         v-show="tab === 'console'"
         :vm-id="ui.detailId"
         :active="tab === 'console'"
+        :read-only="!canWrite"
       />
       <ContainerTerminal
         v-if="resource?.table === 'virtualization_virtual_machine'"
@@ -1123,6 +1216,7 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
         :active="tab === 'ssh'"
         default-command=""
         empty-message="No primary IP set on this VM — the SSH terminal is unavailable."
+        :read-only="!canWrite"
       />
       <VolumeFiles
         v-if="config?.volumeFiles"
@@ -1130,6 +1224,27 @@ const when = (v: unknown): string => (v ? new Date(String(v)).toLocaleString() :
         :volume="obj"
         :active="tab === 'files'"
       />
+      <section v-if="config?.journal" v-show="tab === 'journal'" class="cat card">
+        <div class="cat-head">
+          <h3>
+            Journal
+            <span class="n">{{ journal.length }}</span>
+          </h3>
+        </div>
+        <p v-if="!journal.length" class="muted empty">No journal entries</p>
+        <div v-else class="table-wrap">
+          <ObjectTable
+            :items="journal"
+            :table="JOURNAL_TABLE"
+            :preferred="PREFERRED_COLUMNS[JOURNAL_TABLE]"
+            :hidden="HIDDEN_COLUMNS[JOURNAL_TABLE]"
+            :expandable="EXPANDABLE_COLUMNS[JOURNAL_TABLE]"
+            :filters="journalFilters"
+            :filter-options="journalFilterOptions"
+            @filter="setJournalFilter"
+          />
+        </div>
+      </section>
     </template>
 
     <ObjectForm

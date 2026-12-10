@@ -9,11 +9,14 @@ import { api, type Obj } from '../api/client.js';
 import { scalarText } from './containerDetail.js';
 import { maskSecret, pillFor } from '../format.js';
 import StatusPill from '../components/StatusPill.vue';
+import TagChips from '../components/TagChips.vue';
 import ObjectTable from '../components/ObjectTable.vue';
 import ObjectForm from '../components/ObjectForm.vue';
 import { confirmDialog } from '../composables/confirm.js';
 import { briefTarget } from './objectDetail.js';
-import { PREFERRED_COLUMNS, HIDDEN_COLUMNS } from '../listColumns.js';
+import { PREFERRED_COLUMNS, HIDDEN_COLUMNS, EXPANDABLE_COLUMNS } from '../listColumns.js';
+import type { FilterOptions } from '../api/columnFilters.js';
+import { valueLabel } from '../format.js';
 import BackupVolumeForm from '../components/BackupVolumeForm.vue';
 import RestoreVolumeForm from '../components/RestoreVolumeForm.vue';
 
@@ -43,11 +46,28 @@ const ui = useUiStore();
 const connection = useConnectionStore();
 const resource = computed(() => ui.selected); // the host resource
 
+const JOURNAL_TABLE = 'extras_journalentry';
+const HOST_OBJECT_TYPE = 'plugins.dockerhost';
+
 const host = ref<Obj | null>(null);
 const items = ref<Record<string, Obj[]>>({});
+const journal = ref<Obj[]>([]);
+const journalFilters = ref<Record<string, string>>({});
+const journalFilterOptions = ref<FilterOptions>({});
 const selected = ref<number[]>([]); // checked container rows
 const loading = ref(false);
 const error = ref('');
+
+// ---- tabs: Resources (containers/images/volumes/…) / Journal ----------------------------
+// Split out so the journal (easy to want right away on a host with a lot of resources) is
+// one click away instead of scrolled past every category section.
+type Tab = 'resources' | 'journal';
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'resources', label: 'Resources' },
+  { id: 'journal', label: 'Journal' },
+];
+const tab = ref<Tab>('resources');
+watch(() => ui.detailId, () => (tab.value = 'resources')); // another host: fresh start
 
 // edit/create modal
 const form = ref<{ resource: Resource; object: Obj | null; defaults: Obj | null } | null>(null);
@@ -90,12 +110,70 @@ const cats = computed(() =>
   ),
 );
 const containerResource = computed(() => ui.resources.find((r) => r.table === CONTAINER_TABLE));
+const journalResource = computed(() => ui.resources.find((r) => r.table === JOURNAL_TABLE));
 
 async function loadCategory(r: Resource): Promise<void> {
   const hostId = ui.detailId;
   if (hostId == null) return;
   const page = await api.list(r.endpoint, { host: String(hostId), limit: 200 });
   items.value = { ...items.value, [r.table]: page.results };
+}
+
+/** This host's own journal (TLS pin failures, refreshes…) — the same trail that would
+ *  otherwise only be findable through the global Logs page, filtered by eye. */
+async function loadJournal(): Promise<void> {
+  const r = journalResource.value;
+  const hostId = ui.detailId;
+  if (!r || hostId == null) return;
+  const page = await api.list(r.endpoint, {
+    assigned_object_type: HOST_OBJECT_TYPE,
+    assigned_object_id: String(hostId),
+    ordering: '-id',
+    limit: 50,
+    ...journalFilters.value,
+  });
+  journal.value = page.results;
+}
+
+const kindValue = (v: unknown): string =>
+  v && typeof v === 'object' ? String((v as { value?: unknown }).value ?? '') : String(v ?? '');
+
+/**
+ * This host's journal filter options, from a wider unfiltered scan (capped) — so picking a
+ * severity doesn't also shrink what the object dropdown can offer, and vice versa. The
+ * object filter is genuinely useful here even though every entry is this one host: a
+ * renamed host's older entries keep their name snapshot (see assigned_object_name), so it
+ * also doubles as a quick way to tell entries from before/after a rename apart.
+ */
+async function loadJournalFilterOptions(): Promise<void> {
+  const r = journalResource.value;
+  const hostId = ui.detailId;
+  if (!r || hostId == null) return;
+  const page = await api.list(r.endpoint, {
+    assigned_object_type: HOST_OBJECT_TYPE,
+    assigned_object_id: String(hostId),
+    limit: 500,
+  });
+  const kinds = new Map<string, string>();
+  const names = new Map<string, string>();
+  for (const row of page.results) {
+    const k = kindValue((row as Obj).kind);
+    if (k) kinds.set(k, valueLabel(JOURNAL_TABLE, 'kind', k) ?? k);
+    const n = (row as Obj).assigned_object_name;
+    if (typeof n === 'string' && n) names.set(n, n);
+  }
+  journalFilterOptions.value = {
+    kind: [...kinds].map(([value, label]) => ({ value, label })),
+    assigned_object_name: [...names].map(([value, label]) => ({ value, label })),
+  };
+}
+
+function setJournalFilter(payload: { field: string; value: string }): void {
+  const next = { ...journalFilters.value };
+  if (payload.value) next[payload.field] = payload.value;
+  else delete next[payload.field];
+  journalFilters.value = next;
+  void loadJournal();
 }
 
 async function load(): Promise<void> {
@@ -107,7 +185,12 @@ async function load(): Promise<void> {
   selected.value = [];
   try {
     host.value = await api.retrieve<Obj>(r.endpoint, id);
-    await Promise.all(cats.value.map((c) => loadCategory(c.resource)));
+    journalFilters.value = {};
+    await Promise.all([
+      ...cats.value.map((c) => loadCategory(c.resource)),
+      loadJournal(),
+      loadJournalFilterOptions(),
+    ]);
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -127,8 +210,14 @@ watch(
   (e) => {
     if (!e) return;
     if (e.table === resource.value?.table) {
-      if (e.event === 'updated' && e.id === ui.detailId && e.data && host.value)
+      // A new journal entry on the host (e.g. a failed CA pin) is announced as a host
+      // "updated" event, not a journalentry one — the entry itself has no id to match on
+      // the host's own row, so reload the journal section whenever the host changes.
+      if (e.event === 'updated' && e.id === ui.detailId && e.data && host.value) {
         host.value = { ...host.value, ...e.data } as Obj;
+        void loadJournal();
+        void loadJournalFilterOptions();
+      }
       return;
     }
     const list = items.value[e.table];
@@ -274,59 +363,103 @@ async function bulkOp(op: string) {
             <template v-else>{{ machine.text }}</template>
           </span>
         </div>
+        <div class="prop">
+          <span class="k">Tags</span>
+          <span class="v"><TagChips :tags="get('tags') as any" /></span>
+        </div>
       </section>
 
+      <nav class="tabs" role="tablist">
+        <button
+          v-for="t in TABS"
+          :key="t.id"
+          role="tab"
+          class="tab"
+          :class="{ active: tab === t.id }"
+          :aria-selected="tab === t.id"
+          @click="tab = t.id"
+        >
+          {{ t.label }}
+        </button>
+      </nav>
+
       <!-- one section per attached category -->
-      <section v-for="c in cats" :key="c.table" class="cat card">
+      <template v-if="tab === 'resources'">
+        <section v-for="c in cats" :key="c.table" class="cat card">
+          <div class="cat-head">
+            <h3>
+              {{ c.title }}
+              <span class="n">{{ (items[c.table] ?? []).length }}</span>
+            </h3>
+            <!-- container lifecycle actions act on the checked rows -->
+            <template v-if="c.table === CONTAINER_TABLE && c.resource.writable">
+              <span class="sel-count muted">{{ selected.length }} selected</span>
+              <button
+                v-for="b in CONTAINER_OP_BTNS"
+                :key="b.op"
+                class="btn op-btn"
+                :class="b.cls"
+                :disabled="!selected.length"
+                @click="bulkOp(b.op)"
+              >
+                {{ b.label }}
+              </button>
+            </template>
+            <span class="spacer" />
+            <button
+              v-if="c.resource.writable"
+              class="btn btn-ok add"
+              :title="`Add ${c.title.replace(/s$/, '')}`"
+              @click="add(c.resource)"
+            >
+              +
+            </button>
+          </div>
+          <p v-if="!(items[c.table] ?? []).length" class="muted empty">{{ c.empty }}</p>
+          <div v-else class="table-wrap">
+            <ObjectTable
+              :items="items[c.table] ?? []"
+              :table="c.table"
+              :editable="c.resource.writable"
+              :preferred="PREFERRED_COLUMNS[c.table]"
+              :hidden="HIDDEN_COLUMNS[c.table]"
+              :link-to="
+                c.table === CONTAINER_TABLE ? containerTo : c.table === VOLUME_TABLE ? volumeTo : undefined
+              "
+              :used-by-to="(row) => usedByTo(c.table, row)"
+              :selectable="c.table === CONTAINER_TABLE"
+              :selected="selected"
+              :extra-actions="c.table === VOLUME_TABLE ? [{ label: 'Backup' }, { label: 'Restore' }] : []"
+              @edit="(row) => edit(c.resource, row)"
+              @delete="(id) => del(c.resource, id)"
+              @action="onVolumeAction"
+              @toggle="toggleSel"
+              @toggle-all="toggleAllSel"
+            />
+          </div>
+        </section>
+      </template>
+
+      <!-- the host's own journal: TLS pin failures, refreshes… — its own tab so it's one
+           click away instead of scrolled past every category section above. -->
+      <section v-if="tab === 'journal'" class="cat card">
         <div class="cat-head">
           <h3>
-            {{ c.title }}
-            <span class="n">{{ (items[c.table] ?? []).length }}</span>
+            Journal
+            <span class="n">{{ journal.length }}</span>
           </h3>
-          <!-- container lifecycle actions act on the checked rows -->
-          <template v-if="c.table === CONTAINER_TABLE">
-            <span class="sel-count muted">{{ selected.length }} selected</span>
-            <button
-              v-for="b in CONTAINER_OP_BTNS"
-              :key="b.op"
-              class="btn op-btn"
-              :class="b.cls"
-              :disabled="!selected.length"
-              @click="bulkOp(b.op)"
-            >
-              {{ b.label }}
-            </button>
-          </template>
-          <span class="spacer" />
-          <button
-            v-if="c.resource.writable"
-            class="btn btn-ok add"
-            :title="`Add ${c.title.replace(/s$/, '')}`"
-            @click="add(c.resource)"
-          >
-            +
-          </button>
         </div>
-        <p v-if="!(items[c.table] ?? []).length" class="muted empty">{{ c.empty }}</p>
+        <p v-if="!journal.length" class="muted empty">No journal entries</p>
         <div v-else class="table-wrap">
           <ObjectTable
-            :items="items[c.table] ?? []"
-            :table="c.table"
-            :editable="c.resource.writable"
-            :preferred="PREFERRED_COLUMNS[c.table]"
-            :hidden="HIDDEN_COLUMNS[c.table]"
-            :link-to="
-              c.table === CONTAINER_TABLE ? containerTo : c.table === VOLUME_TABLE ? volumeTo : undefined
-            "
-            :used-by-to="(row) => usedByTo(c.table, row)"
-            :selectable="c.table === CONTAINER_TABLE"
-            :selected="selected"
-            :extra-actions="c.table === VOLUME_TABLE ? [{ label: 'Backup' }, { label: 'Restore' }] : []"
-            @edit="(row) => edit(c.resource, row)"
-            @delete="(id) => del(c.resource, id)"
-            @action="onVolumeAction"
-            @toggle="toggleSel"
-            @toggle-all="toggleAllSel"
+            :items="journal"
+            :table="JOURNAL_TABLE"
+            :preferred="PREFERRED_COLUMNS[JOURNAL_TABLE]"
+            :hidden="HIDDEN_COLUMNS[JOURNAL_TABLE]"
+            :expandable="EXPANDABLE_COLUMNS[JOURNAL_TABLE]"
+            :filters="journalFilters"
+            :filter-options="journalFilterOptions"
+            @filter="setJournalFilter"
           />
         </div>
       </section>
@@ -378,6 +511,30 @@ async function bulkOp(op: string) {
   color: var(--primary);
   font-weight: 600;
   text-decoration: underline;
+}
+.tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+.tab {
+  padding: 8px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tab:hover {
+  color: var(--text);
+}
+.tab.active {
+  color: var(--primary-d);
+  border-bottom-color: var(--primary);
+  font-weight: 600;
 }
 .props {
   display: grid;

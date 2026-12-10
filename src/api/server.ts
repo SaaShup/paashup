@@ -31,6 +31,7 @@ import {
   fireHooks,
   loadedPlugins,
 } from '../plugins/runtime.js';
+import { snapshotJournalEntryName } from '../journal.js';
 import {
   attachRealtime,
   broadcast,
@@ -350,7 +351,7 @@ function metricRoute(rawPath: string, collections: Map<string, string>): string 
   return 'other';
 }
 
-const RESERVED_ROUTES = new Set(['docs', 'api-keys', 'plugin']);
+const RESERVED_ROUTES = new Set(['docs', 'api-keys', 'app-settings', 'plugin']);
 
 /**
  * Detect a leading mount prefix a reverse proxy forwards verbatim — e.g. Traefik's
@@ -702,9 +703,11 @@ export function createApiServer(opts: ServerOptions): http.Server {
             const created = await db.transaction(async (tx) => {
               const r = new Repository<Record<string, unknown>>(tx, meta);
               return Promise.all(
-                body.map((b) => {
+                body.map(async (b) => {
                   applyOriginDefaults(meta, b as Record<string, unknown>, origin);
-                  return r.create(b as Record<string, unknown>);
+                  const row = await r.create(b as Record<string, unknown>);
+                  await snapshotJournalEntryName(tx, route.table, row);
+                  return row;
                 }),
               );
             });
@@ -723,6 +726,7 @@ export function createApiServer(opts: ServerOptions): http.Server {
           applyOriginDefaults(meta, body as Record<string, unknown>, origin);
           const created = await repo.create(body as Record<string, unknown>);
           const createdId = (created as { id: number | string }).id;
+          await snapshotJournalEntryName(db, route.table, created);
           await fireHooks(db, route.table, 'created', createdId, created);
           const obj = await serializeRow(db, ser, route.table, created);
           emitChange(

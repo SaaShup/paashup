@@ -35,6 +35,7 @@ function lookups() {
     for (const meta of allTables()) {
       MODEL_TO_TABLE[meta.model] = meta.table;
       CONTENTTYPE_TO_TABLE[meta.objectType] = meta.table;
+      for (const alias of meta.objectTypeAliases ?? []) CONTENTTYPE_TO_TABLE[alias] = meta.table;
     }
     lookupsVersion = registryVersion();
   }
@@ -71,6 +72,7 @@ const BRIEF_FIELDS = [
   'ssid',
   'username',
   'label',
+  'color',
 ];
 
 /** Columns used (in order of preference) to compute the `display` string. */

@@ -103,6 +103,7 @@ before(async () => {
     readFileSync(join(ROOT, 'migrations', '0004_webhook_conditions_delivery.sqlite.sql'), 'utf8'),
   );
   db.exec(readFileSync(join(ROOT, 'migrations', '0008_journalentry.sqlite.sql'), 'utf8'));
+  db.exec(readFileSync(join(ROOT, 'migrations', '0021_journal_name_snapshot.sqlite.sql'), 'utf8'));
   db.exec(readFileSync(join(ROOT, 'migrations', '0010_webhook_template.sqlite.sql'), 'utf8'));
   await loadPlugins(db, [dockerPlugin]);
   await ensureWebhooks(db, DOCKER_WEBHOOKS); // seeds "[Docker] Modify host" etc.

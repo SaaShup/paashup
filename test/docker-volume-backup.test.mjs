@@ -113,6 +113,7 @@ before(async () => {
   db = new SqliteDb(DB);
   db.exec(readFileSync(join(ROOT, 'datamodel', 'sql', 'schema.sqlite.sql'), 'utf8'));
   db.exec(readFileSync(join(ROOT, 'migrations', '0008_journalentry.sqlite.sql'), 'utf8'));
+  db.exec(readFileSync(join(ROOT, 'migrations', '0021_journal_name_snapshot.sqlite.sql'), 'utf8'));
   await loadPlugins(db, [dockerPlugin]);
   server = createApiServer({ db });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

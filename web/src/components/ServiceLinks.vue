@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue';
 import { api, ApiError } from '../api/client.js';
 import { confirmDialog } from '../composables/confirm.js';
+import { canWrite } from '../auth/oidc.js';
 
 interface ServiceLink {
   id: number;
@@ -240,7 +241,7 @@ onMounted(async () => {
   <div class="services">
     <div class="services-head">
       <h3>Quick links</h3>
-      <div class="services-actions">
+      <div v-if="canWrite" class="services-actions">
         <button
           class="refresh"
           @click="
@@ -302,6 +303,7 @@ onMounted(async () => {
         </template>
         <template v-else>
           <span
+            v-if="canWrite"
             class="drag-handle"
             draggable="true"
             aria-label="Drag to reorder"
@@ -339,7 +341,7 @@ onMounted(async () => {
             <span class="link-label">{{ l.label }}</span>
             <span class="no-url">no URL yet</span>
           </div>
-          <div class="link-tools">
+          <div v-if="canWrite" class="link-tools">
             <button class="icon-btn" title="Edit URL / icon" @click="startEdit(l)">✎</button>
             <button class="icon-btn" title="Remove" @click="unpin(l)">×</button>
           </div>

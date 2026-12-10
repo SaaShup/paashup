@@ -7,6 +7,7 @@ import { Repository } from '../../repository/repository.js';
 import { getTable } from '../../model/registry.js';
 import { Serializer } from '../../api/serializer.js';
 import { broadcast } from '../../realtime.js';
+import { nameOf } from '../../journal.js';
 import { META, T } from './meta.js';
 import { serializeHost, serializeVolume } from './serialize.js';
 
@@ -18,15 +19,18 @@ const VM_TABLE = 'virtualization_virtual_machine';
 async function write(
   db: Db,
   objectType: string,
+  objectTable: string,
   objectId: number,
   kind: JournalKind,
   comments: string,
 ): Promise<void> {
   try {
+    const name = await nameOf(db, objectTable, objectId);
     await db.execute(
-      `INSERT INTO extras_journalentry (assigned_object_type, assigned_object_id, kind, comments)
-       VALUES (?, ?, ?, ?)`,
-      [objectType, objectId, kind, comments.slice(0, 4000)],
+      `INSERT INTO extras_journalentry
+         (assigned_object_type, assigned_object_id, assigned_object_name, kind, comments)
+       VALUES (?, ?, ?, ?, ?)`,
+      [objectType, objectId, name, kind, comments.slice(0, 4000)],
     );
   } catch {
     /* journal table absent → nothing to log to */
@@ -61,7 +65,7 @@ export async function journalHost(
   kind: JournalKind,
   comments: string,
 ): Promise<void> {
-  await write(db, META.host.objectType, hostId, kind, comments);
+  await write(db, META.host.objectType, T.host, hostId, kind, comments);
   await emitHostUpdated(db, hostId);
 }
 
@@ -93,7 +97,7 @@ export async function journalVm(
   kind: JournalKind,
   comments: string,
 ): Promise<void> {
-  await write(db, VM_OBJECT_TYPE, vmId, kind, comments);
+  await write(db, VM_OBJECT_TYPE, VM_TABLE, vmId, kind, comments);
   await emitVmUpdated(db, vmId);
 }
 
@@ -125,6 +129,6 @@ export async function journalVolume(
   kind: JournalKind,
   comments: string,
 ): Promise<void> {
-  await write(db, META.volume.objectType, volumeId, kind, comments);
+  await write(db, META.volume.objectType, T.volume, volumeId, kind, comments);
   await emitVolumeUpdated(db, volumeId);
 }

@@ -34,6 +34,8 @@ const badGateway = (payload: unknown): PluginRouteResult => {
   return { status: 502, body: { success: false, payload, detail } };
 };
 
+const AGENT_RESPONSE_TIMEOUT_MS = 15000;
+
 /**
  * fetch() against the agent, with URL-embedded credentials turned into Basic auth. An https
  * URL is pinned to `ca` (the CA trusted on first use when the host was added) — without it,
@@ -51,7 +53,21 @@ export async function agentFetch(
   };
   if (authHeader && !headers.Authorization) headers.Authorization = authHeader;
   const opts = await withAgentDispatcher({ ...init, headers }, url, ca);
-  return dispatchedFetch(url, opts);
+  if (opts.signal) return dispatchedFetch(url, opts); // caller brought its own signal already
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AGENT_RESPONSE_TIMEOUT_MS);
+  try {
+    return await dispatchedFetch(url, { ...opts, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(
+        `The host's agent did not respond within ${AGENT_RESPONSE_TIMEOUT_MS / 1000}s.`,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A host's agent endpoint, its pinned CA (undefined for a plain http endpoint), and the

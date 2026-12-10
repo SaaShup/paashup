@@ -5,6 +5,7 @@ import { useConnectionStore } from '../stores/connection.js';
 import type { Route } from '../router.js';
 import RouteLink from '../components/RouteLink.vue';
 import { api, type Obj } from '../api/client.js';
+import { canWrite } from '../auth/oidc.js';
 import {
   CONTAINER_COLLECTIONS,
   CONTAINER_SCALARS,
@@ -20,9 +21,15 @@ import CollectionTable from '../components/CollectionTable.vue';
 import ObjectForm from '../components/ObjectForm.vue';
 import ContainerLogs from '../components/ContainerLogs.vue';
 import StatusPill from '../components/StatusPill.vue';
-import { pillFor, formatUnit } from '../format.js';
+import ObjectTable from '../components/ObjectTable.vue';
+import { pillFor, formatUnit, valueLabel } from '../format.js';
 import { confirmDialog } from '../composables/confirm.js';
 import ContainerTerminal from '../components/ContainerTerminal.vue';
+import { PREFERRED_COLUMNS, HIDDEN_COLUMNS, EXPANDABLE_COLUMNS } from '../listColumns.js';
+import type { FilterOptions } from '../api/columnFilters.js';
+
+const JOURNAL_TABLE = 'extras_journalentry';
+const CONTAINER_OBJECT_TYPES = ['plugins.dockercontainer', 'netbox_docker_plugin.container'];
 
 const ui = useUiStore();
 const connection = useConnectionStore();
@@ -31,6 +38,10 @@ const container = ref<Obj | null>(null);
 const loading = ref(false);
 const error = ref('');
 const editing = ref(false);
+const journal = ref<Obj[]>([]);
+const journalFilters = ref<Record<string, string>>({});
+const journalFilterOptions = ref<FilterOptions>({});
+const journalResource = computed(() => ui.resources.find((r) => r.table === JOURNAL_TABLE));
 
 // Lifecycle ops: PATCH the container's `operation`, which fires the agent webhook (the
 // agent performs the real action); the WebSocket 'updated' event then refreshes the state.
@@ -165,6 +176,54 @@ async function saveCollection(c: CollectionDef) {
   }
 }
 
+async function loadJournal(): Promise<void> {
+  const r = journalResource.value;
+  const id = ui.detailId;
+  if (!r || id == null) return;
+  const page = await api.list(r.endpoint, {
+    assigned_object_type__in: CONTAINER_OBJECT_TYPES.join(','),
+    assigned_object_id: String(id),
+    ordering: '-id',
+    limit: 50,
+    ...journalFilters.value,
+  });
+  journal.value = page.results;
+}
+
+const kindValue = (v: unknown): string =>
+  v && typeof v === 'object' ? String((v as { value?: unknown }).value ?? '') : String(v ?? '');
+
+async function loadJournalFilterOptions(): Promise<void> {
+  const r = journalResource.value;
+  const id = ui.detailId;
+  if (!r || id == null) return;
+  const page = await api.list(r.endpoint, {
+    assigned_object_type__in: CONTAINER_OBJECT_TYPES.join(','),
+    assigned_object_id: String(id),
+    limit: 500,
+  });
+  const kinds = new Map<string, string>();
+  const names = new Map<string, string>();
+  for (const row of page.results) {
+    const k = kindValue((row as Obj).kind);
+    if (k) kinds.set(k, valueLabel(JOURNAL_TABLE, 'kind', k) ?? k);
+    const n = (row as Obj).assigned_object_name;
+    if (typeof n === 'string' && n) names.set(n, n);
+  }
+  journalFilterOptions.value = {
+    kind: [...kinds].map(([value, label]) => ({ value, label })),
+    assigned_object_name: [...names].map(([value, label]) => ({ value, label })),
+  };
+}
+
+function setJournalFilter(payload: { field: string; value: string }): void {
+  const next = { ...journalFilters.value };
+  if (payload.value) next[payload.field] = payload.value;
+  else delete next[payload.field];
+  journalFilters.value = next;
+  void loadJournal();
+}
+
 async function load() {
   const r = resource.value;
   const id = ui.detailId;
@@ -175,6 +234,8 @@ async function load() {
     container.value = await api.retrieve<Obj>(r.endpoint, id);
     initDrafts();
     void loadFkOptions();
+    journalFilters.value = {};
+    await Promise.all([loadJournal(), loadJournalFilterOptions()]);
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -193,16 +254,20 @@ watch(
     const next: Record<string, unknown> = { ...container.value };
     for (const s of CONTAINER_SCALARS) if (s.key in data) next[s.key] = data[s.key];
     container.value = next as Obj;
+    // a lifecycle op posts a journal entry too — refresh the tab so it stays current
+    void loadJournal();
+    void loadJournalFilterOptions();
   },
 );
 watch(() => ui.detailId, load); // re-fetch if another container is opened
 
-// ---- tabs: Container (properties + collections) / Logs / Terminal ----------------------
-type Tab = 'container' | 'logs' | 'terminal';
+// ---- tabs: Container (properties + collections) / Logs / Terminal / Journal ------------
+type Tab = 'container' | 'logs' | 'terminal' | 'journal';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'container', label: 'Container' },
   { id: 'logs', label: 'Logs' },
   { id: 'terminal', label: 'Terminal' },
+  { id: 'journal', label: 'Journal' },
 ];
 const tab = ref<Tab>('container');
 const containerId = computed(() => {
@@ -395,7 +460,30 @@ async function onSaved() {
         :container-id="containerId"
         :active="tab === 'terminal'"
         :command-options="['sh', 'bash', 'ash']"
+        :read-only="!canWrite"
       />
+
+      <section v-if="tab === 'journal'" class="cat card">
+        <div class="cat-head">
+          <h3>
+            Journal
+            <span class="n">{{ journal.length }}</span>
+          </h3>
+        </div>
+        <p v-if="!journal.length" class="muted empty">No journal entries</p>
+        <div v-else class="table-wrap">
+          <ObjectTable
+            :items="journal"
+            :table="JOURNAL_TABLE"
+            :preferred="PREFERRED_COLUMNS[JOURNAL_TABLE]"
+            :hidden="HIDDEN_COLUMNS[JOURNAL_TABLE]"
+            :expandable="EXPANDABLE_COLUMNS[JOURNAL_TABLE]"
+            :filters="journalFilters"
+            :filter-options="journalFilterOptions"
+            @filter="setJournalFilter"
+          />
+        </div>
+      </section>
     </template>
 
     <ObjectForm
@@ -490,6 +578,30 @@ async function onSaved() {
   color: var(--primary-d);
   border-bottom-color: var(--primary);
   font-weight: 600;
+}
+.cat {
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.cat-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.cat-head h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.cat-head .n {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.table-wrap {
+  overflow-x: auto;
 }
 /* inline collection editors (env, labels, mounts, networks, binds, ports, …) */
 .editor {

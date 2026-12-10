@@ -1,4 +1,5 @@
 import { api } from './client.js';
+import { isWriteEnabled } from '../auth/oidc.js';
 
 /** A browsable resource discovered from the served OpenAPI schema. */
 export interface Resource {
@@ -104,7 +105,7 @@ export async function loadResources(): Promise<Resource[]> {
       section: parts[1] ?? '',
       label: LABELS[table] ?? titleize(parts[parts.length - 1] ?? table),
       model,
-      writable: !!(ops as any).post,
+      writable: !!(ops as any).post && isWriteEnabled(),
       order: Number.MAX_SAFE_INTEGER,
     });
   }

@@ -6,8 +6,17 @@ import type { Obj } from '../api/client.js';
 import type { FilterOptions } from '../api/columnFilters.js';
 import { useUiStore } from '../stores/ui.js';
 import { briefTarget } from '../views/objectDetail.js';
-import { columnLabel, formatUnit, maskSecret, pillFor, rowTone, valueLabel } from '../format.js';
+import {
+  columnLabel,
+  formatTimestamp,
+  formatUnit,
+  maskSecret,
+  pillFor,
+  rowTone,
+  valueLabel,
+} from '../format.js';
 import StatusPill from './StatusPill.vue';
+import TagChips from './TagChips.vue';
 
 const props = defineProps<{
   items: Obj[];
@@ -85,17 +94,27 @@ function onToggleAll(e: Event): void {
 }
 
 // source_type / source_id are the raw halves of the `source` link shown instead
-const HIDE = new Set(['url', 'display_url', 'custom_fields', 'tags', 'source_type', 'source_id']);
+const HIDE = new Set(['url', 'display_url', 'custom_fields', 'source_type', 'source_id']);
 const FIRST = ['id', 'display'];
 
 const columns = computed(() => {
   const keys = new Set<string>();
+  let hasTags = false;
   for (const row of props.items.slice(0, 20)) {
-    for (const k of Object.keys(row)) if (!HIDE.has(k) && !props.hidden?.includes(k)) keys.add(k);
+    for (const k of Object.keys(row)) {
+      if (k === 'tags') {
+        hasTags = !props.hidden?.includes(k);
+        continue;
+      }
+      if (!HIDE.has(k) && !props.hidden?.includes(k)) keys.add(k);
+    }
   }
   const front = [...FIRST, ...(props.preferred ?? [])].filter((k) => keys.has(k));
   const rest = [...keys].filter((k) => !front.includes(k));
-  return [...front, ...rest].slice(0, 8);
+  const budgeted = [...front, ...rest].slice(0, 8);
+  // Tags always trail as the last column (a row of colored chips reads best at the end,
+  // not fighting scalar fields for the 8-column budget).
+  return hasTags ? [...budgeted, 'tags'] : budgeted;
 });
 
 /** The value of a column listed in CLIPPED_COLUMNS (an SSH key…) is cut with an ellipsis
@@ -159,6 +178,7 @@ const show = (row: Obj, column: string): string =>
     : (maskSecret(column, row[column]) ??
       valueLabel(props.table, column, row[column]) ??
       formatUnit(props.table, column, row[column]) ??
+      formatTimestamp(row[column]) ??
       cell(row[column]));
 
 function cell(value: unknown): string {
@@ -241,6 +261,7 @@ function cell(value: unknown): string {
           >
             {{ show(row, c) }}
           </RouteLink>
+          <TagChips v-else-if="c === 'tags'" :tags="row[c] as any" />
           <StatusPill v-else-if="pillFor(table, c, row[c])" v-bind="pillFor(table, c, row[c])!" />
           <RouteLink v-else-if="briefRoute(row[c])" class="rowlink" :to="briefRoute(row[c])!">
             {{ show(row, c) }}
@@ -271,7 +292,11 @@ function cell(value: unknown): string {
             <RouteLink v-if="a.to?.(row)" class="extra" :to="a.to(row)!">
               {{ a.label }}
             </RouteLink>
-            <button v-else class="extra" @click="emit('action', { row, label: a.label })">
+            <button
+              v-else-if="editable"
+              class="extra"
+              @click="emit('action', { row, label: a.label })"
+            >
               {{ a.label }}
             </button>
           </template>

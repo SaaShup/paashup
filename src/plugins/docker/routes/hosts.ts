@@ -15,12 +15,14 @@ import { Repository } from '../../../repository/repository.js';
 import { getTable } from '../../../model/registry.js';
 import { fireHooks } from '../../../plugins/runtime.js';
 import { broadcast } from '../../../realtime.js';
-import { dispatchWebhooks } from '../../../webhooks.js';
+import { dispatchWebhooks, type DeliveryResult } from '../../../webhooks.js';
 import { createToken } from '../../../auth.js';
 import { applyOriginDefaults } from '../../../api/origin.js';
 import { META, T } from '../meta.js';
 import { serializeHost } from '../serialize.js';
+import { journalHost } from '../journal.js';
 import { pinAgentCa } from '../tls.js';
+import { ValidationError } from '../../../errors.js';
 
 type Row = Record<string, unknown>;
 type Obj = Record<string, unknown>;
@@ -29,10 +31,70 @@ const ident = (name: string): string => '`' + name.replace(/`/g, '``') + '`';
 /** Username that owns auto-minted host tokens (a non-interactive service account). */
 const SERVICE_USER = process.env.PB_DOCKER_AGENT_USER || 'docker-agent';
 
-/** Emit a host change to the realtime feed and any configured webhooks. */
+/** Emit a host change to the realtime feed, fire-and-forget. */
 function emitHost(db: Db, event: 'created' | 'updated' | 'deleted', id: number, data: Obj): void {
   broadcast({ type: 'change', event, object_type: META.host.objectType, table: T.host, id, data });
   void dispatchWebhooks(db, META.host, event, id, data);
+}
+async function registerWithAgent(
+  db: Db,
+  webhookEvent: 'created' | 'updated',
+  broadcastEvent: 'created' | 'updated',
+  id: number,
+  data: Obj,
+  opts: { broadcastOnUnreachable?: boolean } = {},
+): Promise<{ authRequired: boolean; unreachable: boolean; state?: string }> {
+  const results = await dispatchWebhooks(db, META.host, webhookEvent, id, data);
+  // Diagnostics: exactly what each matching webhook got back, so a retry that still doesn't
+  // flip the host's state is visible in the journal instead of looking like nothing happened.
+  const summary = results.length
+    ? results
+        .map(
+          (r: DeliveryResult) =>
+            `HTTP ${r.status ?? '(no response)'}${r.error ? ` — ${r.error}` : ''}`,
+        )
+        .join('; ')
+    : 'no "Add host"/"Modify host" webhook matched this event';
+  const authRequired = results.some((r: DeliveryResult) => r.status === 401 || r.status === 403);
+  const registered = results.length > 0 && results.every((r: DeliveryResult) => r.success);
+  const unreachable = results.length > 0 && !authRequired && !registered;
+  let state: string | undefined;
+  if (authRequired) {
+    state = 'error';
+    await db.execute(`UPDATE ${ident(T.host)} SET state = 'error' WHERE id = ?`, [id]);
+    await journalHost(
+      db,
+      id,
+      'danger',
+      `Agent rejected the credentials while registering the host: ${summary}. Edit the host and re-enter them.`,
+    );
+  } else if (registered && data.state === 'error') {
+    state = 'created';
+    await db.execute(
+      `UPDATE ${ident(T.host)} SET state = 'created' WHERE id = ? AND state = 'error'`,
+      [id],
+    );
+    await journalHost(
+      db,
+      id,
+      'success',
+      `Agent accepted the credentials; host registered (${summary}).`,
+    );
+  } else if (data.state === 'error') {
+    await journalHost(db, id, 'warning', `Registration retry did not succeed either: ${summary}.`);
+  }
+  if (!unreachable || opts.broadcastOnUnreachable !== false) {
+    const { token: _token, ...broadcastData } = data;
+    broadcast({
+      type: 'change',
+      event: broadcastEvent,
+      object_type: META.host.objectType,
+      table: T.host,
+      id,
+      data: state ? { ...broadcastData, state } : broadcastData,
+    });
+  }
+  return state ? { authRequired, unreachable, state } : { authRequired, unreachable };
 }
 
 /** Find or create the service user that owns host tokens. Null if users aren't available. */
@@ -84,8 +146,24 @@ async function createOneHost(db: Db, body: Row, origin: string): Promise<Obj> {
   await attachHostToken(db, id, String((created as { name?: unknown }).name ?? ''));
   await fireHooks(db, T.host, 'created', id, created); // seeds the default "dockerhub" registry
   const out = await serializeHost(db, (await repo.retrieve(id))!, { withToken: true });
-  emitHost(db, 'created', id, out);
-  return out;
+  const { authRequired, unreachable, state } = await registerWithAgent(
+    db,
+    'created',
+    'created',
+    id,
+    out,
+    {
+      broadcastOnUnreachable: false,
+    },
+  );
+  if (unreachable) {
+    await deleteHost(db, id);
+    throw new ValidationError('Host unreachable', {
+      endpoint: ["Could not reach the agent at this address. Check the URL and that it's running."],
+    });
+  }
+  if (state) out.state = state;
+  return authRequired ? { ...out, authRequired: true } : out;
 }
 
 /**
@@ -123,14 +201,26 @@ async function updateOneHost(db: Db, id: number, data: Row): Promise<Obj | undef
   const repo = new Repository<Row>(db, getTable(T.host)!);
   if (!(await repo.retrieve(id))) return undefined;
   if (data.operation === 'refresh') data.state = 'refreshing';
+  // Whether this update is the user (re)setting the endpoint — e.g. retrying with corrected
+  // credentials after an auth failure — as opposed to the agent's own heartbeat/report
+  // (state, inventory…), which never touches this field.
+  const endpointChanged = typeof data.endpoint === 'string';
   await repo.update(id, data);
   // A changed endpoint re-pins the CA (trust-on-first-use again) — or clears it for http.
-  if (typeof data.endpoint === 'string') await pinAgentCa(db, id, data.endpoint);
+  if (endpointChanged) await pinAgentCa(db, id, data.endpoint as string);
 
   const out = await serializeHost(db, (await repo.retrieve(id))!);
-  emitHost(db, 'updated', id, out);
+  let authRequired = false;
+  if (endpointChanged) {
+    const forAgent = await serializeHost(db, (await repo.retrieve(id))!, { withToken: true });
+    const r = await registerWithAgent(db, 'created', 'updated', id, forAgent);
+    authRequired = r.authRequired;
+    if (r.state) out.state = r.state;
+  } else {
+    emitHost(db, 'updated', id, out);
+  }
   await fireHooks(db, T.host, 'updated', id, out); // like the generic CRUD (e.g. VM linking)
-  return out;
+  return authRequired ? { ...out, authRequired: true } : out;
 }
 
 const updateRoutes: PluginRoute[] = (['PUT', 'PATCH'] as const).map((method): PluginRoute => ({

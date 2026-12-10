@@ -182,6 +182,7 @@ export async function pinAgentCa(db: Db, hostId: number, endpoint: string): Prom
     const cause = e instanceof Error && e.cause instanceof Error ? `: ${e.cause.message}` : '';
     const message = `Could not pin agent CA${cause || `: ${(e as Error).message}`}`;
     console.warn(`[Docker] Host ${hostId}: ${message}`);
+    await db.execute(`UPDATE ${ident(T.host)} SET state = 'error' WHERE id = ?`, [hostId]);
     await journalHost(db, hostId, 'danger', message);
   }
 }

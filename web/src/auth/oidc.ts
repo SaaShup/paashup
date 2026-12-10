@@ -30,6 +30,7 @@ const LS = {
   expires: 'pb_token_expires', // ISO string
   provider: 'pb_provider', // provider signed in with, to sign out there too
   idToken: 'pb_id_token', // its id_token, the id_token_hint of that sign-out
+  writeEnabled: 'pb_write_enabled', // "0"/"1" — this session's own token write capability
 };
 const SS = { verifier: 'pb_oidc_verifier', state: 'pb_oidc_state', provider: 'pb_oidc_provider' };
 
@@ -37,6 +38,14 @@ let cache: ProvidersResponse | null = null;
 
 /** Bumped whenever the stored session is cleared, so `authed`-dependent UI re-evaluates. */
 export const authTick = ref(0);
+export function isWriteEnabled(): boolean {
+  return localStorage.getItem(LS.writeEnabled) !== '0';
+}
+export const canWrite = ref(isWriteEnabled());
+function setWriteEnabled(v: boolean): void {
+  localStorage.setItem(LS.writeEnabled, v ? '1' : '0');
+  canWrite.value = v;
+}
 
 export async function loadProviders(): Promise<ProvidersResponse> {
   if (cache) return cache;
@@ -77,6 +86,7 @@ export function getToken(): string | null {
 }
 function clearTokens(): void {
   for (const k of Object.values(LS)) localStorage.removeItem(k);
+  canWrite.value = true; // no session left to be restricted; the login gate takes over anyway
   authTick.value++;
 }
 
@@ -156,6 +166,7 @@ export async function handleRedirectCallback(): Promise<boolean> {
     username?: string;
     expires?: string;
     id_token?: string;
+    write_enabled?: boolean;
   };
   localStorage.setItem(LS.token, d.token);
   localStorage.setItem(LS.provider, provider);
@@ -163,6 +174,7 @@ export async function handleRedirectCallback(): Promise<boolean> {
   if (d.username) localStorage.setItem(LS.username, d.username);
   if (d.token_id != null) localStorage.setItem(LS.tokenId, String(d.token_id));
   if (d.expires) localStorage.setItem(LS.expires, d.expires);
+  setWriteEnabled(d.write_enabled !== false);
   return true;
 }
 

@@ -92,22 +92,10 @@ const DOCKER_USED_BY_NOUN: Record<string, string> = {
 };
 const dockerUsedByNoun = computed(() => DOCKER_USED_BY_NOUN[resource.value?.table ?? '']);
 const isJournal = computed(() => resource.value?.table === 'extras_journalentry');
-// Severity (`kind`) and the timestamp range get their own toolbar controls (below); keep
-// them out of ObjectTable's generic per-column header dropdowns to avoid showing both.
 const tableFilterOptions = computed<FilterOptions>(() => {
   if (!isJournal.value) return filterOptions.value;
-  const { kind: _kind, created: _created, ...rest } = filterOptions.value;
+  const { created: _created, comments: _comments, ...rest } = filterOptions.value;
   return rest;
-});
-const SEVERITY_OPTIONS = [
-  { value: 'info', label: 'Info' },
-  { value: 'success', label: 'Success' },
-  { value: 'warning', label: 'Warning' },
-  { value: 'danger', label: 'Danger' },
-];
-const severity = computed({
-  get: () => filters.value['kind'] ?? '',
-  set: (v: string) => setFilter({ field: 'kind', value: v }),
 });
 const dateFrom = computed({
   get: () => (filters.value['created__gte'] ?? '').slice(0, 10),
@@ -123,19 +111,31 @@ function cutoffIso(days: number): string {
   return new Date(Date.now() - days * 86400000).toISOString();
 }
 /** Delete every journal entry matching `extra` (empty = all), in id-list batches so one
- *  purge of a large journal doesn't send one giant request. */
-async function purgeJournal(message: string, extra: Record<string, string>) {
+ *  purge of a large journal doesn't send one giant request. The confirmation counts the
+ *  matching rows first, so the operator knows how many entries they're about to lose. */
+async function purgeJournal(describe: string, extra: Record<string, string>) {
   if (!resource.value) return;
+  const endpoint = resource.value.endpoint;
+  error.value = '';
+  let count: number;
+  try {
+    count = (await api.list(endpoint, { limit: 1, offset: 0, ...extra })).count;
+  } catch (e) {
+    error.value = String(e);
+    return;
+  }
+  if (!count) {
+    error.value = `No journal entries ${describe} — nothing to delete.`;
+    return;
+  }
   const ok = await confirmDialog({
     title: 'Purge journal entries',
-    message,
+    message: `Delete ${count} journal entr${count === 1 ? 'y' : 'ies'} ${describe}? This cannot be undone.`,
     confirmLabel: 'Delete',
     tone: 'danger',
   });
   if (!ok) return;
-  const endpoint = resource.value.endpoint;
   purging.value = true;
-  error.value = '';
   try {
     const ids: number[] = [];
     const batch = 500;
@@ -155,11 +155,8 @@ async function purgeJournal(message: string, extra: Record<string, string>) {
   }
 }
 const purgeOlderThan = (days: number) =>
-  purgeJournal(`Delete every journal entry older than ${days} days? This cannot be undone.`, {
-    created__lt: cutoffIso(days),
-  });
-const purgeAllJournal = () =>
-  purgeJournal('Delete ALL journal entries? This cannot be undone.', {});
+  purgeJournal(`older than ${days} days`, { created__lt: cutoffIso(days) });
+const purgeAllJournal = () => purgeJournal('in total', {});
 // Keycloak hierarchy: Server → Realms → Clients → Redirect URLs (same UX as Host → Containers)
 const isKcServer = computed(() => resource.value?.table === 'plugin_keycloak_server');
 const isKcRealm = computed(() => resource.value?.table === 'plugin_keycloak_realm');
@@ -169,7 +166,7 @@ const opButtons = computed(() =>
   isContainer.value ? CONTAINER_OP_BTNS : isHost.value ? HOST_OP_BTNS : [],
 );
 const opNoun = computed(() => (isHost.value ? 'host' : 'container'));
-const selectable = computed(() => isContainer.value || isHost.value);
+const selectable = computed(() => (isContainer.value || isHost.value) && !!resource.value?.writable);
 const apiUrl = computed(() => (resource.value ? location.origin + resource.value.endpoint : ''));
 const copied = ref(false);
 
@@ -229,13 +226,12 @@ async function loadFilterOptions() {
   if (!r?.model) return;
   try {
     const opts = await buildFilterOptions(r.model, r.endpoint);
-    // friendlier labels for the "source" (assigned_object_type) dropdown than raw content-type strings
-    const assignedType = opts['assigned_object_type'];
-    if (assignedType) {
-      opts['assigned_object_type'] = assignedType.map((o) => ({
-        ...o,
-        label: valueLabel(r.table, 'assigned_object_type', o.value) ?? o.label,
-      }));
+    // friendlier labels than the raw stored value for the "source" (assigned_object_type)
+    // and "severity" (kind) dropdowns.
+    for (const field of ['assigned_object_type', 'kind']) {
+      const values = opts[field];
+      if (!values) continue;
+      opts[field] = values.map((o) => ({ ...o, label: valueLabel(r.table, field, o.value) ?? o.label }));
     }
     filterOptions.value = opts;
   } catch {
@@ -267,6 +263,7 @@ function go(delta: number) {
 }
 async function del(id: number) {
   if (!resource.value) return;
+  let confirmed = false; // set once a branch below has already asked its own tailored confirm
   const server = isVm.value ? vmServers.value[id] : undefined;
   if (server) {
     const row = slot.value?.items.find((r) => idOf(r) === id);
@@ -279,6 +276,7 @@ async function del(id: number) {
       checkbox: { label: 'Also delete its data volume(s)' },
     });
     if (!ok) return;
+    confirmed = true;
     error.value = '';
     try {
       await api.del(`${OPENSTACK_SERVERS}${id}/`, { delete_volumes: deleteVolumes });
@@ -303,6 +301,7 @@ async function del(id: number) {
       tone: 'danger',
     });
     if (!ok) return;
+    confirmed = true;
   }
   if (isVolume.value) {
     const volRow = slot.value?.items.find((r) => idOf(r) === id);
@@ -313,6 +312,7 @@ async function del(id: number) {
       tone: 'danger',
     });
     if (!ok) return;
+    confirmed = true;
   }
   if (dockerUsedByNoun.value) {
     const row = slot.value?.items.find((r) => idOf(r) === id) as
@@ -326,6 +326,18 @@ async function del(id: number) {
         (usedBy.length
           ? `\n\nStill used by ${usedBy.length} container(s): deletion will fail until they're removed or recreated with another ${noun}.`
           : ''),
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    confirmed = true;
+  }
+  if (!confirmed) {
+    const row = slot.value?.items.find((r) => idOf(r) === id) as
+      (Obj & { name?: string; display?: string }) | undefined;
+    const ok = await confirmDialog({
+      title: 'Delete',
+      message: `Delete "${String(row?.name ?? row?.display ?? `#${id}`)}"? This cannot be undone.`,
       confirmLabel: 'Delete',
       tone: 'danger',
     });
@@ -533,14 +545,8 @@ function usedByTo(row: Obj): Route | null {
       <template v-if="isJournal">
         <label class="muted journal-label">From <input type="date" v-model="dateFrom" /></label>
         <label class="muted journal-label">To <input type="date" v-model="dateTo" /></label>
-        <select class="journal-severity" v-model="severity" title="Filter by severity">
-          <option value="">All severities</option>
-          <option v-for="o in SEVERITY_OPTIONS" :key="o.value" :value="o.value">
-            {{ o.label }}
-          </option>
-        </select>
       </template>
-      <template v-if="opButtons.length">
+      <template v-if="opButtons.length && resource.writable">
         <span class="sel-count muted">{{ selectedIds.length }} selected</span>
         <button
           v-for="b in opButtons"
@@ -686,9 +692,6 @@ function usedByTo(row: Obj): Route | null {
   gap: 6px;
   font-size: 0.82rem;
   white-space: nowrap;
-}
-.journal-severity {
-  font-size: 0.85rem;
 }
 .purge-btn {
   font-size: 0.8rem;

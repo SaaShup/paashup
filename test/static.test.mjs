@@ -15,7 +15,10 @@ let db, server, base, webRoot;
 
 before(async () => {
   webRoot = mkdtempSync(join(tmpdir(), 'pbx-web-'));
-  writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>paashup spa</title>');
+  writeFileSync(
+    join(webRoot, 'index.html'),
+    '<!doctype html><head></head><title>paashup spa</title>',
+  );
   mkdirSync(join(webRoot, 'assets'));
   writeFileSync(join(webRoot, 'assets', 'app.js'), 'console.log("hi")');
 
@@ -56,6 +59,14 @@ test('API still works (not shadowed by static)', async () => {
   assert.equal(r.status, 200);
   const body = await r.json();
   assert.ok('results' in body);
+});
+
+test('/app-settings is a known view, not mistaken for a reverse-proxy mount prefix', async () => {
+  const r = await fetch(`${base}/app-settings`);
+  assert.equal(r.status, 200);
+  const text = await r.text();
+  assert.match(text, /paashup spa/);
+  assert.ok(!text.includes('__PB_BASE__'), 'no mount prefix should have been detected/injected');
 });
 
 test('path traversal is blocked', async () => {

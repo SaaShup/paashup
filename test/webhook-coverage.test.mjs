@@ -28,6 +28,7 @@ const MIGRATIONS = [
   '0008_journalentry',
   '0009_configcontext',
   '0010_webhook_template',
+  '0021_journal_name_snapshot',
 ];
 
 let db, server, base, recv, recvBase;

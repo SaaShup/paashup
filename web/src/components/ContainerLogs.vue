@@ -76,11 +76,18 @@ async function startStream() {
     streaming.value = true;
     const reader = resp.body!.getReader();
     const decoder = new TextDecoder();
+    let receivedAny = false;
     for (;;) {
       const { value, done } = await reader.read();
       if (controller.signal.aborted) break;
-      if (value) term.write(decoder.decode(value, { stream: !done }));
+      if (value) {
+        term.write(decoder.decode(value, { stream: !done }));
+        receivedAny = true;
+      }
       if (done) break;
+    }
+    if (!controller.signal.aborted && !receivedAny) {
+      error.value = 'The log stream ended without any output — the host or container may be unreachable.';
     }
   } catch (e) {
     if (controller.signal.aborted) return; // stopped on purpose (Refresh / unmount)

@@ -282,6 +282,28 @@ function liveNameDuplicateError(f: FieldDef): string | null {
   return nameDuplicateError(f, values.value[f.name]);
 }
 
+/** A Docker host's endpoint must be a real `http(s)://host[:port]` URL the agent lives at
+ *  — caught here instead of silently registering a host nothing can ever reach. */
+function endpointFormatError(f: FieldDef, v: unknown): string | null {
+  if (table.value !== 'plugin_docker_host' || f.name !== 'endpoint') return null;
+  const raw = String(v ?? '').trim();
+  if (!raw) return null; // required-ness is reported by the backend/schema already
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return 'Must be a valid URL, e.g. https://docker-host:2376.';
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    return 'Must use http:// or https://.';
+  }
+  if (!u.hostname) return 'Must be a valid URL, e.g. https://docker-host:2376.';
+  return null;
+}
+function liveEndpointFormatError(f: FieldDef): string | null {
+  return endpointFormatError(f, values.value[f.name]);
+}
+
 const fileInput = ref<HTMLInputElement | null>(null);
 /** Put an uploaded file's text in the script field (and name the script after it if unnamed). */
 async function loadFile(e: Event): Promise<void> {
@@ -513,9 +535,10 @@ function buildPayload(): Obj | null {
         break;
       default:
         // already shown live, next to the field (liveNameDuplicateError/liveSubnetFormatError/
-        // liveSubnetDuplicateError) — just block the submit
+        // liveSubnetDuplicateError/liveEndpointFormatError) — just block the submit
         if (nameDuplicateError(f, v)) return null;
         if (subnetFormatError(f) || subnetDuplicateError(f)) return null;
+        if (endpointFormatError(f, v)) return null;
         out[f.name] = v;
     }
   }
@@ -527,6 +550,72 @@ function buildPayload(): Obj | null {
   return out;
 }
 
+// ---- Docker host: ask for Basic auth credentials only when the agent rejects the save ----
+// The backend actually registers the host with its agent synchronously (the one call that's
+// really authenticated) and reports back `authRequired: true` on a 401/403 — rather than
+// guessing upfront, the save is attempted first (as before), and the credentials are only
+// asked for if the agent itself turns out to need them.
+const isDockerHost = computed(() => table.value === 'plugin_docker_host');
+const credState = ref<{ raw: string; hostId: number } | null>(null);
+const credUser = ref('');
+const credPass = ref('');
+const credError = ref('');
+const credBusy = ref(false);
+
+/** `scheme://host/...` + credentials -> `scheme://user:pass@host/...`, same format the
+ *  endpoint field already accepts when typed in by hand. */
+function withCredentials(raw: string, user: string, pass: string): string {
+  try {
+    const u = new URL(raw);
+    u.username = user;
+    u.password = pass;
+    const result = u.toString();
+    // `URL#toString()` normalizes an empty path to "/" — if the original endpoint had none
+    // (the usual case: just `scheme://host:port`), undo that. Webhook templates concatenate
+    // "{{ data.endpoint }}/api/engine/..." without inserting their own slash, so a stray one
+    // here doubles up and 404s on the agent (its router matches the literal path).
+    return u.pathname === '/' && !raw.endsWith('/') ? result.replace(/\/$/, '') : result;
+  } catch {
+    return raw;
+  }
+}
+
+function openCredentials(raw: string, hostId: number) {
+  credUser.value = '';
+  credPass.value = '';
+  credError.value = '';
+  credState.value = { raw, hostId };
+}
+
+async function confirmCredentials() {
+  if (!credState.value) return;
+  const { raw, hostId } = credState.value;
+  credBusy.value = true;
+  credError.value = '';
+  try {
+    const candidate = withCredentials(raw, credUser.value, credPass.value);
+    const updated = await api.update<Obj & { authRequired?: boolean }>(props.endpoint, hostId, {
+      endpoint: candidate,
+    });
+    if (updated.authRequired) {
+      credError.value = 'Invalid credentials.';
+      return;
+    }
+    credState.value = null;
+    emit('saved');
+  } catch (e) {
+    credError.value = agentErrorMessage(e);
+  } finally {
+    credBusy.value = false;
+  }
+}
+function cancelCredentials() {
+  // The host already exists (created) or was already updated — just close out; credentials
+  // can still be fixed later by editing the host again.
+  credState.value = null;
+  emit('saved');
+}
+
 async function submit() {
   errors.value = {};
   general.value = '';
@@ -536,10 +625,26 @@ async function submit() {
   busy.value = true;
   try {
     if (isEdit) {
-      await api.update(props.endpoint, (props.object as { id: number }).id, payload);
+      const id = (props.object as { id: number }).id;
+      const updated = await api.update<Obj & { authRequired?: boolean }>(
+        props.endpoint,
+        id,
+        payload,
+      );
+      if (isDockerHost.value && updated.authRequired) {
+        openCredentials(String(payload.endpoint ?? ''), id);
+        return;
+      }
       emit('saved'); // the WebSocket event updates the list
     } else {
-      const created = await api.create<{ id: number }>(props.endpoint, payload);
+      const created = await api.create<{ id: number; authRequired?: boolean }>(
+        props.endpoint,
+        payload,
+      );
+      if (isDockerHost.value && created.authRequired) {
+        openCredentials(String(payload.endpoint ?? ''), created.id);
+        return;
+      }
       if (isDockerVolumeCreate.value && backupId.value != null) {
         try {
           await api.post(`${props.endpoint}${created.id}/restore/`, { backup_id: backupId.value });
@@ -565,7 +670,7 @@ async function submit() {
 </script>
 
 <template>
-  <div class="overlay" @click.self="emit('cancel')">
+  <div v-if="!credState" class="overlay" @click.self="emit('cancel')">
     <div class="panel" :class="{ wide: isScript }">
       <h3>{{ isEdit ? 'Edit' : 'Add' }} {{ model }}</h3>
       <p v-if="general" class="general">{{ general }}</p>
@@ -698,11 +803,13 @@ async function submit() {
               :type="f.kind === 'number' ? 'number' : isSecretField(f.name) ? 'password' : 'text'"
               v-model="values[f.name]"
               :maxlength="f.maxLength"
+              :class="{ invalid: liveEndpointFormatError(f) }"
             />
             <span v-if="liveNameDuplicateError(f)" class="err">{{ liveNameDuplicateError(f) }}</span>
             <span v-else-if="liveSizeShrinkError(f)" class="err">{{ liveSizeShrinkError(f) }}</span>
             <span v-else-if="liveSubnetFormatError(f)" class="err">{{ liveSubnetFormatError(f) }}</span>
             <span v-else-if="liveSubnetDuplicateError(f)" class="err">{{ liveSubnetDuplicateError(f) }}</span>
+            <span v-else-if="liveEndpointFormatError(f)" class="err">{{ liveEndpointFormatError(f) }}</span>
             <span v-else-if="fieldErr(f.name)" class="err">{{ fieldErr(f.name) }}</span>
             <span
               v-else-if="isSubnetField(f) && (subnetMode[f.name] === CUSTOM_V4 || subnetMode[f.name] === CUSTOM_V6)"
@@ -750,6 +857,36 @@ async function submit() {
         <div class="actions">
           <button type="button" class="ghost" @click="emit('cancel')">Cancel</button>
           <button type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- the agent at this endpoint answered 401: ask for Basic auth credentials, test them,
+       and only once they work save the endpoint with them embedded (as if typed by hand).
+       Replaces the form above rather than stacking on top of it. -->
+  <div v-if="credState" class="overlay" @click.self="cancelCredentials">
+    <div class="panel">
+      <h3>Agent credentials required</h3>
+      <p v-if="credError" class="general">{{ credError }}</p>
+      <form @submit.prevent="confirmCredentials">
+        <div class="row">
+          <label>Username</label>
+          <div class="control">
+            <input v-model="credUser" type="text" autocomplete="username" />
+          </div>
+        </div>
+        <div class="row">
+          <label>Password</label>
+          <div class="control">
+            <input v-model="credPass" type="password" autocomplete="current-password" />
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" class="ghost" @click="cancelCredentials">Cancel</button>
+          <button type="submit" :disabled="credBusy">
+            {{ credBusy ? 'Checking…' : 'Connect' }}
+          </button>
         </div>
       </form>
     </div>

@@ -45,7 +45,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     // A 403 for anything other than "this key can't write" means our session itself
     // isn't accepted any more (typically: it expired) — drop it so the UI prompts for
     // a fresh login instead of leaving the user looking at a bare error.
-    const detail = !parseFailed ? (data as { detail?: unknown } | undefined)?.detail : undefined;
+    const body = !parseFailed ? (data as { detail?: unknown } | undefined) : undefined;
+    const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : body;
     if (res.status === 403 && detail !== 'This token is read-only.') handleUnauthorized();
     throw new ApiError(res.status, detail ?? `Server error (${res.status})`);
   }
@@ -94,13 +95,13 @@ export const api = {
     const res = await fetch(withBase(path), { headers: authHeader(), signal });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      let detail: unknown = text || `Server error (${res.status})`;
+      let detail: unknown;
       try {
-        detail = (JSON.parse(text) as { detail?: unknown }).detail ?? detail;
+        detail = (JSON.parse(text) as { detail?: unknown }).detail;
       } catch {
-        // not JSON — keep the raw text as the detail
+        detail = undefined;
       }
-      throw new ApiError(res.status, detail);
+      throw new ApiError(res.status, detail ?? `Server error (${res.status})`);
     }
     return res;
   },

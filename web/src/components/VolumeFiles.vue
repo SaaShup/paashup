@@ -26,6 +26,8 @@ const isImage = (name: string): boolean => {
   return !!ext && IMAGE_EXTENSIONS.has(ext);
 };
 
+const PREVIEW_MAX_BYTES = 1024 * 1024;
+
 const props = defineProps<{ volume: Obj | null; active: boolean }>();
 
 interface Entry {
@@ -123,6 +125,14 @@ async function previewImage(path: string, name: string): Promise<void> {
 function open(entry: Entry): void {
   const path = currentPath.value ? `${currentPath.value}/${entry.name}` : entry.name;
   if (entry.type === 'directory') { load(path); return; }
+  if (typeof entry.size === 'number' && entry.size > PREVIEW_MAX_BYTES) {
+    clearImagePreview();
+    listing.value = null;
+    currentPath.value = path;
+    failedDownload.value = { path, name: entry.name };
+    error.value = `"${entry.name}" is ${bytesToHuman(entry.size)} — too large to preview. Download it instead.`;
+    return;
+  }
   if (isImage(entry.name)) { previewImage(path, entry.name); return; }
   failedDownload.value = { path, name: entry.name };
   load(path);

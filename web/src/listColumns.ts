@@ -15,7 +15,7 @@ export const PREFERRED_COLUMNS: Record<string, string[]> = {
   virtualization_ssh_key: ['name', 'origin', 'deployed_on', 'owner', 'source', 'description'],
   virtualization_image: ['name', 'source', 'description'],
   virtualization_init_script: ['name', 'description', 'created'],
-  extras_journalentry: ['created', 'kind', 'assigned_object_type', 'assigned_object', 'comments'],
+  extras_journalentry: ['created', 'kind', 'assigned_object_type', 'assigned_object_name', 'comments'],
   plugin_docker_image: ['version', 'size', 'used_by'],
   plugin_docker_volume: ['driver', 'max_size', 'empty', 'used_by'],
   plugin_docker_network: ['driver', 'subnet', 'used_by'],
@@ -26,8 +26,11 @@ export const PREFERRED_COLUMNS: Record<string, string[]> = {
 export const HIDDEN_COLUMNS: Record<string, string[]> = {
   virtualization_init_script: ['id', 'content', 'variables', 'required_variables', 'last_updated'],
   // `display` is a meaningless "JournalEntry (123)" fallback here; `assigned_object_id` is
-  // redundant once `assigned_object` resolves the real object name.
-  extras_journalentry: ['display', 'assigned_object_id', 'last_updated'],
+  // raw noise once `assigned_object_name` is shown. `assigned_object` (resolved live, by id,
+  // every time the entry is read) is hidden too: it goes stale or silently wrong once the
+  // object is deleted and its id reused — `assigned_object_name`, a snapshot taken when the
+  // entry was written, is what stays trustworthy as an audit trail.
+  extras_journalentry: ['id', 'display', 'assigned_object_id', 'assigned_object', 'last_updated'],
   // Docker lists show only user-relevant columns: no internal `id`, no raw engine entity id
   // (that's what `display`/the detail page are for), and no `name` (every Docker entity's
   // `display` is just its `name`, shown already as the clickable name link).

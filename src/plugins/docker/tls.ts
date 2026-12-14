@@ -89,7 +89,11 @@ export async function fetchAgentCa(endpoint: string): Promise<string> {
     ...opts,
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
-  if (!resp.ok) throw new Error(`Agent answered ${resp.status} for /api/tls/certificate`);
+  if (!resp.ok) {
+    const err = new Error(`Agent answered ${resp.status} for /api/tls/certificate`);
+    (err as Error & { status?: number }).status = resp.status;
+    throw err;
+  }
   const pem = (await resp.text()).trim();
   if (!pem.includes('BEGIN CERTIFICATE')) throw new Error('Not a PEM certificate');
   return pem;
@@ -160,13 +164,19 @@ export async function journalCaFailure(db: Db, url: string, message: string): Pr
  * (Re)pin a host's CA for an https endpoint (trust-on-first-use), or clear it for a plain
  * http one. Best-effort: logged, never thrown — an unreachable agent at pin time shouldn't
  * block adding/editing the host; its https calls simply fail until the agent is reachable
- * and the host is re-added (or edited again) to retry the pin.
+ * and the host is re-added (or edited again) to retry the pin. `authRequired` is set when
+ * the bootstrap fetch itself was rejected for bad credentials (401/403), so a caller can
+ * tell that apart from a genuinely unreachable agent.
  */
-export async function pinAgentCa(db: Db, hostId: number, endpoint: string): Promise<void> {
+export async function pinAgentCa(
+  db: Db,
+  hostId: number,
+  endpoint: string,
+): Promise<{ authRequired: boolean }> {
   const { url } = splitCredentials(endpoint);
   if (!url.startsWith('https:')) {
     await db.execute(`UPDATE ${ident(T.host)} SET ca_pem = NULL WHERE id = ?`, [hostId]);
-    return;
+    return { authRequired: false };
   }
   try {
     const pem = await fetchAgentCa(endpoint);
@@ -178,11 +188,15 @@ export async function pinAgentCa(db: Db, hostId: number, endpoint: string): Prom
       'success',
       `Agent CA pinned (trust-on-first-use): ${fingerprint}`,
     );
+    return { authRequired: false };
   } catch (e) {
+    const status = (e as Error & { status?: number }).status;
+    const authRequired = status === 401 || status === 403;
     const cause = e instanceof Error && e.cause instanceof Error ? `: ${e.cause.message}` : '';
     const message = `Could not pin agent CA${cause || `: ${(e as Error).message}`}`;
     console.warn(`[Docker] Host ${hostId}: ${message}`);
     await db.execute(`UPDATE ${ident(T.host)} SET state = 'error' WHERE id = ?`, [hostId]);
     await journalHost(db, hostId, 'danger', message);
+    return { authRequired };
   }
 }

@@ -7,8 +7,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync, rmSync } from 'node:fs';
+import https from 'node:https';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { SqliteDb } from '../dist/db/sqlite.js';
 import { createApiServer } from '../dist/api/server.js';
@@ -16,9 +20,34 @@ import { loadPlugins } from '../dist/plugins/runtime.js';
 import { ensureWebhooks } from '../dist/webhooks.js';
 import dockerPlugin from '../dist/plugins/docker/index.js';
 
+const exec = promisify(execFile);
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..');
 const DB = join(ROOT, 'test', '.docker-host-unreachable.sqlite');
-let db, server, base, agent, agentBase;
+let db, server, base, agent, agentBase, httpsAgent, certDir;
+
+/** A fresh self-signed cert (SAN 127.0.0.1), as a Docker agent would generate on first boot. */
+async function generateCert(cn) {
+  const key = join(certDir, `${cn}.key.pem`);
+  const cert = join(certDir, `${cn}.cert.pem`);
+  await exec('openssl', [
+    'req',
+    '-x509',
+    '-newkey',
+    'rsa:2048',
+    '-keyout',
+    key,
+    '-out',
+    cert,
+    '-days',
+    '1',
+    '-nodes',
+    '-subj',
+    `/CN=${cn}`,
+    '-addext',
+    'subjectAltName=IP:127.0.0.1',
+  ]);
+  return { key: readFileSync(key), cert: readFileSync(cert) };
+}
 
 const api = (m, p, b) =>
   fetch(`${base}${p}`, {
@@ -49,8 +78,10 @@ before(async () => {
 after(async () => {
   await new Promise((r) => server.close(r));
   if (agent) await new Promise((r) => agent.close(r));
+  if (httpsAgent) await new Promise((r) => httpsAgent.close(r));
   await db.close();
   rmSync(DB, { force: true });
+  if (certDir) rmSync(certDir, { recursive: true, force: true });
 });
 
 test('creating a host whose agent is unreachable is rejected, not silently created', async () => {
@@ -91,4 +122,29 @@ test('creating a host whose agent answers is accepted', async () => {
 
   const list = await api('GET', '/api/plugins/docker/hosts/?name=live-host');
   assert.equal(list.body.count, 1);
+});
+
+test('creating an https host whose agent needs basic auth is kept, not reported as unreachable', async () => {
+  // An agent that rejects everything, including the unauthenticated CA-bootstrap fetch
+  // (/api/tls/certificate), with 401 — simulating a reverse proxy in front of the agent that
+  // enforces basic auth on every path. The TLS handshake itself succeeds (self-signed cert,
+  // accepted insecurely for that bootstrap call); only the HTTP layer rejects it.
+  certDir = mkdtempSync(join(tmpdir(), 'docker-host-unreachable-test-'));
+  const cert = await generateCert('agent');
+  httpsAgent = https.createServer(cert, (req, res) => {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="agent"' });
+    res.end();
+  });
+  await new Promise((r) => httpsAgent.listen(0, '127.0.0.1', r));
+  const httpsAgentBase = `https://127.0.0.1:${httpsAgent.address().port}`;
+
+  const r = await api('POST', '/api/plugins/docker/hosts/', {
+    endpoint: httpsAgentBase,
+    name: 'auth-required-https-host',
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.authRequired, true, 'expected authRequired, not a silent rollback');
+
+  const list = await api('GET', '/api/plugins/docker/hosts/?name=auth-required-https-host');
+  assert.equal(list.body.count, 1, 'the host must be kept so the credentials can be corrected');
 });

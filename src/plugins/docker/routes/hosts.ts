@@ -142,7 +142,11 @@ async function createOneHost(db: Db, body: Row, origin: string): Promise<Obj> {
   const repo = new Repository<Row>(db, meta);
   const created = await repo.create(body);
   const id = Number((created as { id: number }).id);
-  await pinAgentCa(db, id, String((created as { endpoint?: unknown }).endpoint ?? ''));
+  const { authRequired: caAuthRequired } = await pinAgentCa(
+    db,
+    id,
+    String((created as { endpoint?: unknown }).endpoint ?? ''),
+  );
   await attachHostToken(db, id, String((created as { name?: unknown }).name ?? ''));
   await fireHooks(db, T.host, 'created', id, created); // seeds the default "dockerhub" registry
   const out = await serializeHost(db, (await repo.retrieve(id))!, { withToken: true });
@@ -156,14 +160,14 @@ async function createOneHost(db: Db, body: Row, origin: string): Promise<Obj> {
       broadcastOnUnreachable: false,
     },
   );
-  if (unreachable) {
+  if (unreachable && !caAuthRequired) {
     await deleteHost(db, id);
     throw new ValidationError('Host unreachable', {
       endpoint: ["Could not reach the agent at this address. Check the URL and that it's running."],
     });
   }
   if (state) out.state = state;
-  return authRequired ? { ...out, authRequired: true } : out;
+  return authRequired || caAuthRequired ? { ...out, authRequired: true } : out;
 }
 
 /**
@@ -207,7 +211,10 @@ async function updateOneHost(db: Db, id: number, data: Row): Promise<Obj | undef
   const endpointChanged = typeof data.endpoint === 'string';
   await repo.update(id, data);
   // A changed endpoint re-pins the CA (trust-on-first-use again) — or clears it for http.
-  if (endpointChanged) await pinAgentCa(db, id, data.endpoint as string);
+  let caAuthRequired = false;
+  if (endpointChanged) {
+    caAuthRequired = (await pinAgentCa(db, id, data.endpoint as string)).authRequired;
+  }
 
   const out = await serializeHost(db, (await repo.retrieve(id))!);
   let authRequired = false;
@@ -220,7 +227,7 @@ async function updateOneHost(db: Db, id: number, data: Row): Promise<Obj | undef
     emitHost(db, 'updated', id, out);
   }
   await fireHooks(db, T.host, 'updated', id, out); // like the generic CRUD (e.g. VM linking)
-  return authRequired ? { ...out, authRequired: true } : out;
+  return authRequired || caAuthRequired ? { ...out, authRequired: true } : out;
 }
 
 const updateRoutes: PluginRoute[] = (['PUT', 'PATCH'] as const).map((method): PluginRoute => ({

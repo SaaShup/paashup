@@ -203,12 +203,18 @@ const createRoute: PluginRoute = {
  */
 async function updateOneHost(db: Db, id: number, data: Row): Promise<Obj | undefined> {
   const repo = new Repository<Row>(db, getTable(T.host)!);
-  if (!(await repo.retrieve(id))) return undefined;
+  const existing = await repo.retrieve(id);
+  if (!existing) return undefined;
   if (data.operation === 'refresh') data.state = 'refreshing';
-  // Whether this update is the user (re)setting the endpoint — e.g. retrying with corrected
-  // credentials after an auth failure — as opposed to the agent's own heartbeat/report
-  // (state, inventory…), which never touches this field.
-  const endpointChanged = typeof data.endpoint === 'string';
+  // Whether the endpoint actually changed value — never merely whether the field is present.
+  // Both the user (editing the host) and the agent itself (its own `sync('endpoint')`, sent
+  // through this very same single-host route as part of handling the registration webhook)
+  // send the endpoint back on routine, unrelated updates. Treating mere presence as a change
+  // re-pinned the CA, journaled it, and re-dispatched the "Modify host" webhook on every one
+  // of those — which the agent's own reply to that webhook fed right back in, an unbounded
+  // loop bounded only by network latency (see runaway extras_journalentry growth). A genuine
+  // CA-rotation recovery goes through deleting and re-adding the host, by design (tls.ts).
+  const endpointChanged = typeof data.endpoint === 'string' && data.endpoint !== existing.endpoint;
   await repo.update(id, data);
   // A changed endpoint re-pins the CA (trust-on-first-use again) — or clears it for http.
   let caAuthRequired = false;

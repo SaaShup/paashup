@@ -165,7 +165,11 @@ test('a different self-signed CA (rotated agent) is refused, even though it is t
 });
 
 test('editing the endpoint re-pins the agent CA (recovers from the rotation above)', async () => {
-  const r = await api('PATCH', `/api/plugins/docker/hosts/${hostId}/`, { endpoint: agentEndpoint });
+  // A genuine value change (not merely resubmitting the same URL — see the regression
+  // test below) to the same running agent, trailing slash and all.
+  const r = await api('PATCH', `/api/plugins/docker/hosts/${hostId}/`, {
+    endpoint: `${agentEndpoint}/`,
+  });
   assert.equal(r.status, 200, JSON.stringify(r.body));
 
   const row = await db.get('SELECT ca_pem FROM plugin_docker_host WHERE id = ?', [hostId]);
@@ -173,6 +177,48 @@ test('editing the endpoint re-pins the agent CA (recovers from the rotation abov
 
   const r2 = await api('POST', `/api/plugins/docker/images/${imageId}/force_pull/`);
   assert.equal(r2.status, 200, JSON.stringify(r2.body));
+});
+
+test("echoing back the host's own unchanged endpoint does NOT re-pin or re-journal, on either route", async () => {
+  // Regression for a feedback loop in production: both the agent's own bulk refresh/restart
+  // report AND its single-host `sync('endpoint')` call (sent as part of replying to the
+  // "Modify host" webhook, see src/plugins/docker/routes/hosts.ts) echo the host's own
+  // endpoint back unchanged. Mistaking that for a real edit used to re-pin the CA, journal
+  // a fresh "success" entry, and re-dispatch "Modify host" — which fed right back into the
+  // agent's reply, an unbounded loop limited only by network latency (extras_journalentry
+  // growing to ~1 billion rows in prod, and the agent logging "NetBox HTTP 400" every
+  // fraction of a second as its inventory-purge calls fired on every spurious iteration).
+  const countPinned = async () =>
+    (
+      await db.query(
+        `SELECT COUNT(*) AS n FROM extras_journalentry
+          WHERE assigned_object_type = 'plugins.dockerhost' AND assigned_object_id = ?
+            AND kind = 'success' AND comments LIKE 'Agent CA pinned%'`,
+        [hostId],
+      )
+    )[0].n;
+
+  const stored = await db.get('SELECT endpoint, ca_pem FROM plugin_docker_host WHERE id = ?', [
+    hostId,
+  ]);
+  const countBefore = await countPinned();
+
+  // The single-host route (how the agent's own sync('endpoint') reports back).
+  const r1 = await api('PATCH', `/api/plugins/docker/hosts/${hostId}/`, {
+    endpoint: stored.endpoint,
+    state: 'running',
+  });
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+
+  // The bulk collection route (how the agent's refresh/restart report arrives).
+  const r2 = await api('PATCH', '/api/plugins/docker/hosts/', [
+    { id: hostId, endpoint: stored.endpoint, state: 'created' },
+  ]);
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
+
+  const after_ = await db.get('SELECT ca_pem FROM plugin_docker_host WHERE id = ?', [hostId]);
+  assert.equal(after_.ca_pem, stored.ca_pem, 'an unchanged endpoint must not re-pin the CA');
+  assert.equal(await countPinned(), countBefore, 'an unchanged endpoint must not re-journal a pin');
 });
 
 test('a bare refresh does NOT re-pin (only create / an explicit endpoint edit do)', async () => {

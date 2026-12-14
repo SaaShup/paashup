@@ -201,17 +201,26 @@ const createRoute: PluginRoute = {
  * deletes them itself, like on NetBox), re-pin the CA on a changed endpoint, then tell
  * the realtime feed and the webhooks. Undefined when there is no such host.
  */
-async function updateOneHost(db: Db, id: number, data: Row): Promise<Obj | undefined> {
+async function updateOneHost(
+  db: Db,
+  id: number,
+  data: Row,
+  opts: { fromAgentReport?: boolean } = {},
+): Promise<Obj | undefined> {
   const repo = new Repository<Row>(db, getTable(T.host)!);
   const existing = await repo.retrieve(id);
   if (!existing) return undefined;
   if (data.operation === 'refresh') data.state = 'refreshing';
   // Whether this update is the user (re)setting the endpoint — e.g. retrying with corrected
-  // credentials after an auth failure — as opposed to the agent's own heartbeat/report
+  // credentials after an auth failure, or deliberately resubmitting the same URL to force a
+  // re-pin after the agent's CA rotated — as opposed to the agent's own bulk heartbeat/report
   // (state, inventory…), which echoes the same endpoint back on every refresh/restart and
   // must not be mistaken for a change (that re-pinned the CA, and journaled it, on every
-  // single report — see issue with runaway extras_journalentry growth).
-  const endpointChanged = typeof data.endpoint === 'string' && data.endpoint !== existing.endpoint;
+  // single report — see issue with runaway extras_journalentry growth). Only the latter
+  // compares against the stored value; a single-host edit always honors an explicit endpoint.
+  const endpointChanged =
+    typeof data.endpoint === 'string' &&
+    (!opts.fromAgentReport || data.endpoint !== existing.endpoint);
   await repo.update(id, data);
   // A changed endpoint re-pins the CA (trust-on-first-use again) — or clears it for http.
   let caAuthRequired = false;
@@ -267,7 +276,7 @@ const bulkUpdateRoutes: PluginRoute[] = (['PUT', 'PATCH'] as const).map((method)
       }
       const data: Row = { ...item };
       delete data.id;
-      const updated = await updateOneHost(db, id, data);
+      const updated = await updateOneHost(db, id, data, { fromAgentReport: true });
       if (updated) out.push(updated);
     }
     return { status: 200, body: out };

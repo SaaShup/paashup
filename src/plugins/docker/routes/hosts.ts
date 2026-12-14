@@ -203,12 +203,15 @@ const createRoute: PluginRoute = {
  */
 async function updateOneHost(db: Db, id: number, data: Row): Promise<Obj | undefined> {
   const repo = new Repository<Row>(db, getTable(T.host)!);
-  if (!(await repo.retrieve(id))) return undefined;
+  const existing = await repo.retrieve(id);
+  if (!existing) return undefined;
   if (data.operation === 'refresh') data.state = 'refreshing';
   // Whether this update is the user (re)setting the endpoint — e.g. retrying with corrected
   // credentials after an auth failure — as opposed to the agent's own heartbeat/report
-  // (state, inventory…), which never touches this field.
-  const endpointChanged = typeof data.endpoint === 'string';
+  // (state, inventory…), which echoes the same endpoint back on every refresh/restart and
+  // must not be mistaken for a change (that re-pinned the CA, and journaled it, on every
+  // single report — see issue with runaway extras_journalentry growth).
+  const endpointChanged = typeof data.endpoint === 'string' && data.endpoint !== existing.endpoint;
   await repo.update(id, data);
   // A changed endpoint re-pins the CA (trust-on-first-use again) — or clears it for http.
   let caAuthRequired = false;

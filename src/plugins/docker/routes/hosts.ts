@@ -201,26 +201,20 @@ const createRoute: PluginRoute = {
  * deletes them itself, like on NetBox), re-pin the CA on a changed endpoint, then tell
  * the realtime feed and the webhooks. Undefined when there is no such host.
  */
-async function updateOneHost(
-  db: Db,
-  id: number,
-  data: Row,
-  opts: { fromAgentReport?: boolean } = {},
-): Promise<Obj | undefined> {
+async function updateOneHost(db: Db, id: number, data: Row): Promise<Obj | undefined> {
   const repo = new Repository<Row>(db, getTable(T.host)!);
   const existing = await repo.retrieve(id);
   if (!existing) return undefined;
   if (data.operation === 'refresh') data.state = 'refreshing';
-  // Whether this update is the user (re)setting the endpoint — e.g. retrying with corrected
-  // credentials after an auth failure, or deliberately resubmitting the same URL to force a
-  // re-pin after the agent's CA rotated — as opposed to the agent's own bulk heartbeat/report
-  // (state, inventory…), which echoes the same endpoint back on every refresh/restart and
-  // must not be mistaken for a change (that re-pinned the CA, and journaled it, on every
-  // single report — see issue with runaway extras_journalentry growth). Only the latter
-  // compares against the stored value; a single-host edit always honors an explicit endpoint.
-  const endpointChanged =
-    typeof data.endpoint === 'string' &&
-    (!opts.fromAgentReport || data.endpoint !== existing.endpoint);
+  // Whether the endpoint actually changed value — never merely whether the field is present.
+  // Both the user (editing the host) and the agent itself (its own `sync('endpoint')`, sent
+  // through this very same single-host route as part of handling the registration webhook)
+  // send the endpoint back on routine, unrelated updates. Treating mere presence as a change
+  // re-pinned the CA, journaled it, and re-dispatched the "Modify host" webhook on every one
+  // of those — which the agent's own reply to that webhook fed right back in, an unbounded
+  // loop bounded only by network latency (see runaway extras_journalentry growth). A genuine
+  // CA-rotation recovery goes through deleting and re-adding the host, by design (tls.ts).
+  const endpointChanged = typeof data.endpoint === 'string' && data.endpoint !== existing.endpoint;
   await repo.update(id, data);
   // A changed endpoint re-pins the CA (trust-on-first-use again) — or clears it for http.
   let caAuthRequired = false;
@@ -276,7 +270,7 @@ const bulkUpdateRoutes: PluginRoute[] = (['PUT', 'PATCH'] as const).map((method)
       }
       const data: Row = { ...item };
       delete data.id;
-      const updated = await updateOneHost(db, id, data, { fromAgentReport: true });
+      const updated = await updateOneHost(db, id, data);
       if (updated) out.push(updated);
     }
     return { status: 200, body: out };

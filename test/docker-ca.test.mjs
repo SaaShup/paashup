@@ -165,7 +165,11 @@ test('a different self-signed CA (rotated agent) is refused, even though it is t
 });
 
 test('editing the endpoint re-pins the agent CA (recovers from the rotation above)', async () => {
-  const r = await api('PATCH', `/api/plugins/docker/hosts/${hostId}/`, { endpoint: agentEndpoint });
+  // A genuine value change (not merely resubmitting the same URL — see the regression
+  // test below) to the same running agent, trailing slash and all.
+  const r = await api('PATCH', `/api/plugins/docker/hosts/${hostId}/`, {
+    endpoint: `${agentEndpoint}/`,
+  });
   assert.equal(r.status, 200, JSON.stringify(r.body));
 
   const row = await db.get('SELECT ca_pem FROM plugin_docker_host WHERE id = ?', [hostId]);
@@ -175,11 +179,15 @@ test('editing the endpoint re-pins the agent CA (recovers from the rotation abov
   assert.equal(r2.status, 200, JSON.stringify(r2.body));
 });
 
-test('the agent echoing back its own unchanged endpoint (as its bulk report does) does NOT re-pin or re-journal', async () => {
-  // Regression for a feedback loop: the agent's own refresh/restart report is a bulk
-  // PATCH on the collection that echoes the full host object back, including its own
-  // `endpoint`, unchanged. That must not be mistaken for the user editing the endpoint —
-  // it used to re-pin (and journal a fresh "success" entry) on every single report.
+test("echoing back the host's own unchanged endpoint does NOT re-pin or re-journal, on either route", async () => {
+  // Regression for a feedback loop in production: both the agent's own bulk refresh/restart
+  // report AND its single-host `sync('endpoint')` call (sent as part of replying to the
+  // "Modify host" webhook, see src/plugins/docker/routes/hosts.ts) echo the host's own
+  // endpoint back unchanged. Mistaking that for a real edit used to re-pin the CA, journal
+  // a fresh "success" entry, and re-dispatch "Modify host" — which fed right back into the
+  // agent's reply, an unbounded loop limited only by network latency (extras_journalentry
+  // growing to ~1 billion rows in prod, and the agent logging "NetBox HTTP 400" every
+  // fraction of a second as its inventory-purge calls fired on every spurious iteration).
   const countPinned = async () =>
     (
       await db.query(
@@ -190,16 +198,26 @@ test('the agent echoing back its own unchanged endpoint (as its bulk report does
       )
     )[0].n;
 
-  const before_ = await db.get('SELECT ca_pem FROM plugin_docker_host WHERE id = ?', [hostId]);
+  const stored = await db.get('SELECT endpoint, ca_pem FROM plugin_docker_host WHERE id = ?', [
+    hostId,
+  ]);
   const countBefore = await countPinned();
 
-  const r = await api('PATCH', '/api/plugins/docker/hosts/', [
-    { id: hostId, endpoint: agentEndpoint, state: 'created' },
+  // The single-host route (how the agent's own sync('endpoint') reports back).
+  const r1 = await api('PATCH', `/api/plugins/docker/hosts/${hostId}/`, {
+    endpoint: stored.endpoint,
+    state: 'running',
+  });
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+
+  // The bulk collection route (how the agent's refresh/restart report arrives).
+  const r2 = await api('PATCH', '/api/plugins/docker/hosts/', [
+    { id: hostId, endpoint: stored.endpoint, state: 'created' },
   ]);
-  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
 
   const after_ = await db.get('SELECT ca_pem FROM plugin_docker_host WHERE id = ?', [hostId]);
-  assert.equal(after_.ca_pem, before_.ca_pem, 'an unchanged endpoint must not re-pin the CA');
+  assert.equal(after_.ca_pem, stored.ca_pem, 'an unchanged endpoint must not re-pin the CA');
   assert.equal(await countPinned(), countBefore, 'an unchanged endpoint must not re-journal a pin');
 });
 

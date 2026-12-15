@@ -238,6 +238,21 @@ test('webhook payload — deleted host carries data.endpoint (for payload_url te
   assert.equal(d.data.endpoint, ep);
 });
 
+test('webhook payload — a null field on a plugin_docker_* object is omitted, not sent as null', async () => {
+  // The Docker agent treats an absent key as "unset" but a literal `null` as an invalid
+  // value for some fields (e.g. networks.subnet, parsed as a CIDR range) — so a network
+  // created with no range chosen must reach the agent with no `subnet` key at all.
+  const id = (
+    await api('POST', '/api/plugins/docker/networks/', { host: hostId, name: 'no-range' })
+  ).body.id;
+  const d = await waitFor(
+    'all',
+    (x) => x.model === 'plugins.dockernetwork' && x.event === 'created' && x.object_id === id,
+    'network created',
+  );
+  assert.equal(Object.hasOwn(d.data, 'subnet'), false);
+});
+
 test('guard — image-scoped webhook ignores non-image changes (no false positive)', async () => {
   got.img.length = 0;
   await api('POST', '/api/plugins/docker/volumes/', { host: hostId, name: 'vol-x' });

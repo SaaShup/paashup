@@ -364,6 +364,12 @@ export class Repository<TRow, TCreate = Partial<TRow>, TUpdate = Partial<TCreate
         data[col.name] = null;
         continue;
       }
+      // A blank nullable free-text field means "unset", not a literal empty string
+      // (e.g. no IP range chosen on a network).
+      if (!col.enum && col.nullable && col.tsKind === 'string' && v === '') {
+        data[col.name] = null;
+        continue;
+      }
       // Enum value matching a choice only by case → canonical choice (agents send
       // Docker-cased values like `"None"`/`"Bridge"`). Exact matches are untouched.
       if (col.enum && typeof v === 'string' && !col.enum.includes(v)) {

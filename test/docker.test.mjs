@@ -674,6 +674,16 @@ test('Network subnet round-trips, defaults to null, and is embedded in a contain
   assert.equal(noSubnet.status, 201, JSON.stringify(noSubnet.body));
   assert.equal(noSubnet.body.subnet, null); // never required — host/none networks have none
 
+  const blankSubnet = await api('POST', '/api/plugins/docker/networks/', {
+    host: ids.host,
+    name: 'blank-subnet',
+    subnet: '',
+  });
+  assert.equal(blankSubnet.status, 201, JSON.stringify(blankSubnet.body));
+  assert.equal(blankSubnet.body.subnet, null);
+  const gotBlank = await api('GET', `/api/plugins/docker/networks/${blankSubnet.body.id}/`);
+  assert.equal(gotBlank.body.subnet, null); // persisted as null, not ""
+
   const c = await api('POST', '/api/plugins/docker/containers/', {
     host: ids.host,
     image: ids.image,

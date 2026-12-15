@@ -243,12 +243,31 @@ async function load() {
   }
 }
 
+/** Whether `value` (or something nested a few levels down, e.g.
+ *  `network_settings[].network`) has `id` as its own id — catches a change to one of
+ *  the container's embedded relations (attached network, mounted volume…). */
+function containsId(value: unknown, id: number | string, depth = 0): boolean {
+  if (depth > 4 || value == null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((v) => containsId(v, id, depth + 1));
+  const o = value as Record<string, unknown>;
+  if ('id' in o && String(o.id) === String(id)) return true;
+  return Object.values(o).some((v) => containsId(v, id, depth + 1));
+}
+
 onMounted(load);
+let liveTimer: ReturnType<typeof setTimeout> | undefined;
 watch(
   () => connection.log[0],
   (e) => {
     if (!e || e.event !== 'updated' || !container.value) return;
-    if (e.table !== resource.value?.table || e.id !== ui.detailId) return;
+    if (e.table !== resource.value?.table || e.id !== ui.detailId) {
+      // an embedded relation (network/volume brief) changed elsewhere — stale until reload
+      if (e.id !== undefined && containsId(container.value, e.id)) {
+        clearTimeout(liveTimer);
+        liveTimer = setTimeout(() => void load(), 250);
+      }
+      return;
+    }
     const data = e.data as Record<string, unknown> | undefined;
     if (!data) return;
     const next: Record<string, unknown> = { ...container.value };

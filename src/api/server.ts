@@ -774,7 +774,19 @@ export function createApiServer(opts: ServerOptions): http.Server {
             }
             return rows;
           });
-          const out = await serializeRows(db, ser, route.table, updated);
+          // A bulk write (how the Docker agent reports back after an async op) must
+          // fire the same hooks a one-off update would.
+          for (const row of updated)
+            await fireHooks(db, route.table, 'updated', (row as { id: number | string }).id, row);
+          // Re-read: a hook can write further changes to the same row, and the response
+          // below must reflect those, not the pre-hook snapshot.
+          const freshRepo = new Repository<Record<string, unknown>>(db, meta);
+          const current = (
+            await Promise.all(
+              updated.map((row) => freshRepo.retrieve((row as { id: number | string }).id)),
+            )
+          ).filter((row): row is Record<string, unknown> => row != null);
+          const out = await serializeRows(db, ser, route.table, current);
           for (const o of out)
             emitChange(db, meta, 'updated', (o as { id: number | string }).id, o, {
               ...evt({ prechange: null, postchange: o }),

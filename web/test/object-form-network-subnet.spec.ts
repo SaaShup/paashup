@@ -121,6 +121,19 @@ describe('ObjectForm: Docker network subnet select + custom entry', () => {
     expect(select.text()).toContain('fd00:1::/64 (IPv6)');
   });
 
+  it('leaving it on "Auto" submits subnet: null, not an empty string', async () => {
+    // A network created with "" instead of null reaches the Docker agent as a literal
+    // (invalid) CIDR instead of "no range requested", and never leaves "creating".
+    vi.spyOn(api, 'schema').mockResolvedValue(SCHEMA_DOC as never);
+    mockSiblingNetworks();
+    const create = vi.spyOn(api, 'create').mockResolvedValue({} as never);
+    const w = mountForm(null, { host: 2 });
+    await flushPromises();
+    await w.find('form').trigger('submit.prevent');
+    await flushPromises();
+    expect(create).toHaveBeenCalledWith(ENDPOINT, expect.objectContaining({ subnet: null }));
+  });
+
   it("excludes a preset already used by another network on the same host, but not others", async () => {
     vi.spyOn(api, 'schema').mockResolvedValue(SCHEMA_DOC as never);
     mockSiblingNetworks();

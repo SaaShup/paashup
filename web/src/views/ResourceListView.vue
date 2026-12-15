@@ -110,9 +110,9 @@ const purging = ref(false);
 function cutoffIso(days: number): string {
   return new Date(Date.now() - days * 86400000).toISOString();
 }
-/** Delete every journal entry matching `extra` (empty = all), in id-list batches so one
- *  purge of a large journal doesn't send one giant request. The confirmation counts the
- *  matching rows first, so the operator knows how many entries they're about to lose. */
+/** Delete every journal entry matching `extra` (empty = all) in one request. The
+ *  confirmation counts the matching rows first, so the operator knows how many
+ *  entries they're about to lose. */
 async function purgeJournal(describe: string, extra: Record<string, string>) {
   if (!resource.value) return;
   const endpoint = resource.value.endpoint;
@@ -137,15 +137,9 @@ async function purgeJournal(describe: string, extra: Record<string, string>) {
   if (!ok) return;
   purging.value = true;
   try {
-    const ids: number[] = [];
-    const batch = 500;
-    for (let off = 0; ; off += batch) {
-      const page = await api.list(endpoint, { limit: batch, offset: off, ...extra });
-      ids.push(...page.results.map((r) => Number((r as { id: number }).id)));
-      if (page.results.length < batch || ids.length >= page.count) break;
-    }
-    for (let i = 0; i < ids.length; i += batch)
-      await api.bulkRemove(endpoint, ids.slice(i, i + batch));
+    const cutoff = extra['created__lt'];
+    const qs = cutoff ? `?created__lt=${encodeURIComponent(cutoff)}` : '';
+    await api.del(`${endpoint}purge/${qs}`);
     offset.value = 0;
     await load();
   } catch (e) {

@@ -7,13 +7,13 @@ import { authenticate } from './auth.js';
 /** A change broadcast to WebSocket clients after a successful API write. */
 export interface ChangeEvent {
   type: 'change';
-  event: 'created' | 'updated' | 'deleted';
+  event: 'created' | 'updated' | 'deleted' | 'purged';
   /** Content-type of the object (e.g. "dcim.device"). */
   object_type: string;
   /** Physical table name (e.g. "dcim_device"). */
   table: string;
-  id: number | string;
-  /** Serialized object for created/updated (omitted for deleted). */
+  id?: number | string;
+  /** Serialized object for created/updated (omitted for deleted/purged). */
   data?: unknown;
 }
 

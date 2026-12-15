@@ -3,6 +3,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
 import { api } from '../src/api/client';
 import { useUiStore } from '../src/stores/ui';
+import { useConnectionStore } from '../src/stores/connection';
 import ContainerDetailView from '../src/views/ContainerDetailView.vue';
 import {
   scalarText,
@@ -216,6 +217,57 @@ describe('ContainerDetailView', () => {
     expect(t).toContain('Unhealthy'); 
     expect(w.find('.pill.tone-ok').text()).toBe('Running');
     expect(w.find('.pill.tone-danger').text()).toBe('Unhealthy');
+  });
+
+  it('reloads (debounced) when an embedded network/volume changes elsewhere, even though the container itself was not written', async () => {
+    // The agent flips a network from "creating" to "created" with a PATCH on the
+    // network itself, well after the container's own last write — the container's
+    // embedded network_settings[].network brief is stale until it reloads.
+    mountDetail();
+    await flushPromises();
+    expect(api.retrieve).toHaveBeenCalledTimes(1);
+
+    const connection = useConnectionStore();
+    vi.useFakeTimers();
+    try {
+      connection.record({
+        type: 'change',
+        event: 'updated',
+        object_type: 'plugins.dockernetwork',
+        table: 'plugin_docker_network',
+        id: 7, // matches fixture.network_settings[0].network.id
+        data: { id: 7, state: { value: 'created', label: 'Created' } },
+      });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(api.retrieve).toHaveBeenCalledTimes(2); // the initial load, then the live reload
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an unrelated change elsewhere (a different network, not embedded here) does not reload', async () => {
+    mountDetail();
+    await flushPromises();
+    expect(api.retrieve).toHaveBeenCalledTimes(1);
+
+    const connection = useConnectionStore();
+    vi.useFakeTimers();
+    try {
+      connection.record({
+        type: 'change',
+        event: 'updated',
+        object_type: 'plugins.dockernetwork',
+        table: 'plugin_docker_network',
+        id: 999, // not embedded anywhere in this container
+        data: { id: 999, state: { value: 'created', label: 'Created' } },
+      });
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(api.retrieve).toHaveBeenCalledTimes(1); // no reload triggered
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders FK references as readable names, not ids', async () => {

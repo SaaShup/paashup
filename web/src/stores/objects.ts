@@ -65,6 +65,7 @@ export const useObjectsStore = defineStore('objects', {
     applyChange(e: ChangeEvent) {
       const slot = this.byTable[e.table];
       if (!slot) return;
+      if (e.event === 'purged') return;
       const idx = slot.items.findIndex((o) => idOf(o) === e.id);
       if (e.event === 'deleted') {
         if (idx >= 0) {

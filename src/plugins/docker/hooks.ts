@@ -4,6 +4,7 @@
 import type { Hook } from '../../plugins/types.js';
 import { T } from './meta.js';
 import { deleteHost } from './routes/hosts.js';
+import { fetchAssignedSubnet } from './routes/networks.js';
 import { pruneAgentKeys, relinkCatalogKey, scanCloud } from './sshkeys.js';
 
 export const hooks: Hook[] = [
@@ -47,4 +48,9 @@ export const hooks: Hook[] = [
     event,
     handler: ({ db, id }) => relinkCatalogKey(db, Number(id)),
   })),
+  {
+    table: T.network,
+    event: 'updated',
+    handler: ({ db, id }) => fetchAssignedSubnet(db, Number(id)),
+  },
 ];

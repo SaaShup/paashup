@@ -647,14 +647,23 @@ export async function dispatchWebhooks(
     data: effectiveData,
     snapshots: ctx?.snapshots ?? { prechange: null, postchange: data ?? null },
   };
-  // Default JSON payload (used when no body_template is configured).
-  const defaultPayload = JSON.stringify({
-    event,
-    timestamp,
-    model: meta.objectType,
-    object_id: id,
-    data: effectiveData,
-  });
+  // Default JSON payload (used when no body_template is configured). The Docker agent
+  // treats an absent key as "unset" but a literal `null` as invalid (e.g. `subnet`, a
+  // CIDR range) — so plugin_docker_* webhooks drop null fields instead of sending null.
+  // Other webhooks keep NetBox's own shape, where a blank field is explicit `null`.
+  const dropNulls = meta.table.startsWith('plugin_docker_')
+    ? (_key: string, value: unknown) => (value === null ? undefined : value)
+    : undefined;
+  const defaultPayload = JSON.stringify(
+    {
+      event,
+      timestamp,
+      model: meta.objectType,
+      object_id: id,
+      data: effectiveData,
+    },
+    dropNulls,
+  );
 
   return Promise.all(
     targets.map(async (wh) => {

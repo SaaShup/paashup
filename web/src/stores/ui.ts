@@ -42,6 +42,7 @@ export const OPENSTACK_SYNCED_TABLES = [
  * events tell us when it finished (state connected/error) or was removed.
  */
 export function bulkChangedTables(e: ChangeEvent): string[] {
+  if (e.event === 'purged') return [e.table];
   if (e.table !== 'plugin_openstack_cloud') return [];
   const raw = (e.data as { state?: unknown } | undefined)?.state;
   const state = typeof raw === 'object' && raw ? (raw as { value?: unknown }).value : raw;

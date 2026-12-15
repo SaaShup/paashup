@@ -7,13 +7,13 @@ export interface HelloEvent {
 
 export interface ChangeEvent {
   type: 'change';
-  event: 'created' | 'updated' | 'deleted';
+  event: 'created' | 'updated' | 'deleted' | 'purged';
   /** Content-type of the object, e.g. "dcim.device". */
   object_type: string;
   /** Physical table name, e.g. "dcim_device". */
   table: string;
-  id: number;
-  /** Serialized object for created/updated (absent for deleted). */
+  id?: number;
+  /** Serialized object for created/updated (absent for deleted/purged). */
   data?: Record<string, unknown>;
 }
 

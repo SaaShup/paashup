@@ -51,6 +51,14 @@ const HOST_OBJECT_TYPE = 'plugins.dockerhost';
 
 const host = ref<Obj | null>(null);
 const items = ref<Record<string, Obj[]>>({});
+// Last time the live feed touched a row, keyed "table:id" — lets a category reload
+// in flight at that moment avoid overwriting it with its own, now-stale snapshot.
+const touchedAt = new Map<string, number>();
+const idOfRow = (o: Obj): unknown => (o as { id?: unknown }).id;
+const hostIdOf = (data: Record<string, unknown>): unknown => {
+  const h = data.host;
+  return h && typeof h === 'object' ? (h as { id?: unknown }).id : h;
+};
 const journal = ref<Obj[]>([]);
 const journalFilters = ref<Record<string, string>>({});
 const journalFilterOptions = ref<FilterOptions>({});
@@ -115,8 +123,20 @@ const journalResource = computed(() => ui.resources.find((r) => r.table === JOUR
 async function loadCategory(r: Resource): Promise<void> {
   const hostId = ui.detailId;
   if (hostId == null) return;
+  const requestedAt = Date.now();
   const page = await api.list(r.endpoint, { host: String(hostId), limit: 200 });
-  items.value = { ...items.value, [r.table]: page.results };
+  // A row touched by the live feed after this request went out is more current than
+  // this GET — keep the live version (or drop it if live-deleted since).
+  const current = new Map((items.value[r.table] ?? []).map((o) => [idOfRow(o), o]));
+  const results = page.results
+    .map((row) => {
+      const id = idOfRow(row);
+      const t = touchedAt.get(`${r.table}:${String(id)}`);
+      if (t === undefined || t < requestedAt) return row;
+      return current.has(id) ? current.get(id)! : null;
+    })
+    .filter((row): row is Obj => row !== null);
+  items.value = { ...items.value, [r.table]: results };
 }
 
 /** This host's own journal (TLS pin failures, refreshes…) — the same trail that would
@@ -200,11 +220,6 @@ async function load(): Promise<void> {
 
 onMounted(load);
 
-const idOfRow = (o: Obj): unknown => (o as { id?: unknown }).id;
-const hostIdOf = (data: Record<string, unknown>): unknown => {
-  const h = data.host;
-  return h && typeof h === 'object' ? (h as { id?: unknown }).id : h;
-};
 watch(
   () => connection.log[0],
   (e) => {
@@ -226,9 +241,13 @@ watch(
     let next = list;
     if (e.event === 'deleted') {
       if (idx >= 0) next = list.filter((_, i) => i !== idx);
+      if (e.id !== undefined) touchedAt.set(`${e.table}:${String(e.id)}`, Date.now());
     } else if (e.data && hostIdOf(e.data) === ui.detailId) {
+      // Appended, not prepended: matches the backend's oldest-first order, so a new
+      // row lands at the bottom right away instead of jumping there after a reload.
       next =
-        idx >= 0 ? list.map((o, i) => (i === idx ? (e.data as Obj) : o)) : [e.data as Obj, ...list];
+        idx >= 0 ? list.map((o, i) => (i === idx ? (e.data as Obj) : o)) : [...list, e.data as Obj];
+      touchedAt.set(`${e.table}:${String(e.id)}`, Date.now());
     }
     if (next !== list) items.value = { ...items.value, [e.table]: next };
   },

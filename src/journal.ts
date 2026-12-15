@@ -5,6 +5,8 @@
 import type { Db } from './db/types.js';
 import type { TableMeta } from './model/meta-types.js';
 import { allTables, getTable, registerEntity, registryVersion } from './model/registry.js';
+import { registerRoute } from './plugins/runtime.js';
+import { broadcast } from './realtime.js';
 
 export const JOURNAL_TABLE = 'extras_journalentry';
 
@@ -111,3 +113,29 @@ const journalMeta: TableMeta = {
 };
 
 registerEntity(journalMeta);
+
+// ---- bulk purge -----------------------------------------------------------------
+
+registerRoute({
+  method: 'DELETE',
+  path: '/api/extras/journal-entries/purge/',
+  handler: async ({ db, query }) => {
+    const cutoff = query.get('created__lt');
+    const where = cutoff ? ` WHERE created < ?` : '';
+    const params = cutoff ? [cutoff] : [];
+    const { affectedRows: count } = await db.execute(
+      `DELETE FROM ${ident(JOURNAL_TABLE)}${where}`,
+      params,
+    );
+    if (count > 0) {
+      broadcast({
+        type: 'change',
+        event: 'purged',
+        object_type: journalMeta.objectType,
+        table: JOURNAL_TABLE,
+        data: { count },
+      });
+    }
+    return { status: 200, body: { count } };
+  },
+});

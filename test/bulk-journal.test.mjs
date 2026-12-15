@@ -23,15 +23,47 @@ const api = (m, p, b) =>
     body: b ? JSON.stringify(b) : undefined,
   }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
 
+/** Open a WS, collect messages, and expose a waiter for the next matching one
+ *  (same helper as realtime.test.mjs, needed here to assert the purge route
+ *  broadcasts a single "purged" event instead of one per deleted row). */
+function connect(url) {
+  const ws = new WebSocket(url);
+  const queue = [];
+  const waiters = [];
+  ws.addEventListener('message', (e) => {
+    const msg = JSON.parse(e.data);
+    const w = waiters.find((x) => x.match(msg));
+    if (w) {
+      waiters.splice(waiters.indexOf(w), 1);
+      w.resolve(msg);
+    } else queue.push(msg);
+  });
+  const ready = new Promise((res) => ws.addEventListener('open', () => res()));
+  const next = (match) =>
+    new Promise((resolve, reject) => {
+      const found = queue.find(match);
+      if (found) {
+        queue.splice(queue.indexOf(found), 1);
+        return resolve(found);
+      }
+      const t = setTimeout(() => reject(new Error('ws message timeout')), 3000);
+      waiters.push({ match, resolve: (m) => (clearTimeout(t), resolve(m)) });
+    });
+  return { ws, ready, next };
+}
+
+let wsUrl;
 before(async () => {
   rmSync(DB, { force: true });
   db = new SqliteDb(DB);
   db.exec(readFileSync(join(ROOT, 'datamodel', 'sql', 'schema.sqlite.sql'), 'utf8'));
   db.exec(readFileSync(join(ROOT, 'migrations', '0008_journalentry.sqlite.sql'), 'utf8'));
   db.exec(readFileSync(join(ROOT, 'migrations', '0021_journal_name_snapshot.sqlite.sql'), 'utf8'));
-  server = createApiServer({ db });
+  server = createApiServer({ db, realtime: true });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${server.address().port}`;
+  const port = server.address().port;
+  base = `http://127.0.0.1:${port}`;
+  wsUrl = `ws://127.0.0.1:${port}/api/ws/`;
 });
 after(async () => {
   await new Promise((r) => server.close(r));
@@ -137,4 +169,82 @@ test('journal kind accepts the choice values NetBox migration produces', async (
     kind: 'bogus',
   });
   assert.equal(bad.status, 400);
+});
+
+test('purge wipes every journal entry in one request and broadcasts a single "purged" event', async () => {
+  for (let i = 0; i < 5; i++) {
+    const r = await api('POST', '/api/extras/journal-entries/', {
+      assigned_object_type: 'dcim.device',
+      assigned_object_id: 1,
+      kind: 'info',
+      comments: `purge-all ${i}`,
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+  }
+  const before = await api('GET', '/api/extras/journal-entries/');
+  assert.ok(before.body.count >= 5);
+
+  const c = connect(wsUrl);
+  await c.ready;
+
+  const r = await api('DELETE', '/api/extras/journal-entries/purge/');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.count, before.body.count);
+
+  // one aggregated event, not one per row: id is absent, data carries the count.
+  const evt = await c.next((m) => m.type === 'change' && m.event === 'purged');
+  assert.equal(evt.table, 'extras_journalentry');
+  assert.equal(evt.object_type, 'extras.journalentry');
+  assert.equal(evt.id, undefined);
+  assert.equal(evt.data.count, r.body.count);
+  c.ws.close();
+
+  const after = await api('GET', '/api/extras/journal-entries/');
+  assert.equal(after.body.count, 0);
+});
+
+test('purge with created__lt only deletes entries older than the cutoff', async () => {
+  // `created` isn't writable through the API, so seed an old row straight via SQL.
+  await db.execute(
+    `INSERT INTO extras_journalentry
+       (assigned_object_type, assigned_object_id, kind, comments, created, last_updated)
+     VALUES (?, ?, 'info', 'old', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')`,
+    ['dcim.device', 1],
+  );
+  const recent = await api('POST', '/api/extras/journal-entries/', {
+    assigned_object_type: 'dcim.device',
+    assigned_object_id: 1,
+    kind: 'info',
+    comments: 'recent',
+  });
+  assert.equal(recent.status, 201, JSON.stringify(recent.body));
+
+  const r = await api(
+    'DELETE',
+    '/api/extras/journal-entries/purge/?created__lt=2020-01-01T00:00:00.000Z',
+  );
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.count, 1);
+
+  assert.equal((await api('GET', `/api/extras/journal-entries/${recent.body.id}/`)).status, 200);
+});
+
+test('purge is a no-op when nothing matches: count 0, nothing broadcast', async () => {
+  const c = connect(wsUrl);
+  await c.ready;
+
+  const r = await api(
+    'DELETE',
+    '/api/extras/journal-entries/purge/?created__lt=1990-01-01T00:00:00.000Z',
+  );
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.count, 0);
+
+  // a harmless write right after: the next change event must be that create, not a
+  // stray 'purged' from the no-op above.
+  await api('POST', '/api/dcim/manufacturers/', { name: 'NoPurge', slug: 'no-purge' });
+  const evt = await c.next((m) => m.type === 'change');
+  assert.equal(evt.event, 'created');
+  assert.equal(evt.table, 'dcim_manufacturer');
+  c.ws.close();
 });

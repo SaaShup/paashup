@@ -539,7 +539,8 @@ function buildPayload(): Obj | null {
         if (nameDuplicateError(f, v)) return null;
         if (subnetFormatError(f) || subnetDuplicateError(f)) return null;
         if (endpointFormatError(f, v)) return null;
-        out[f.name] = v;
+        // e.g. subnet left on "let Docker choose": send null, not "".
+        out[f.name] = v === '' && f.nullable ? null : v;
     }
   }
   if (isScript) {

@@ -644,6 +644,14 @@ watch(
   () => load(),
 );
 
+function containsId(value: unknown, id: number | string, depth = 0): boolean {
+  if (depth > 4 || value == null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((v) => containsId(v, id, depth + 1));
+  const o = value as Record<string, unknown>;
+  if ('id' in o && String(o.id) === String(id)) return true;
+  return Object.values(o).some((v) => containsId(v, id, depth + 1));
+}
+
 // Follow the object live: when the change feed reports this object (a VM going from
 // "planned" to "active", its address, a journal entry…), reload it in place. If it was
 // deleted, go back to the list.
@@ -654,7 +662,14 @@ watch(
   (e) => {
     const r = resource.value;
     const id = ui.detailId;
-    if (!e || !r || id == null || e.table !== r.table || String(e.id) !== String(id)) return;
+    if (!e || !r || id == null) return;
+    if (e.table !== r.table || String(e.id) !== String(id)) {
+      if (e.event !== 'deleted' && e.id !== undefined && containsId(obj.value, e.id)) {
+        clearTimeout(liveTimer);
+        liveTimer = setTimeout(() => void load(true), 250);
+      }
+      return;
+    }
     if (e.event === 'deleted') {
       applyRoute(ui, { view: 'list', table: r.table });
       return;
